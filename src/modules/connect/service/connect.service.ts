@@ -2,13 +2,18 @@ import { BadRequestException, Injectable, NotFoundException } from "@nestjs/comm
 import { randomUUID } from "crypto";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
+import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
+import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
+import { NotificationService } from "src/modules/notification/service/notification.service";
 import { ConnectDataService } from "./connect-data.service";
 import { CampusEvent } from "../entity/campus-event.model";
+import { CampusClub } from "../entity/campus-club.model";
 import { CampusOpportunity } from "../entity/campus-opportunity.model";
 import { CampusConnection, ConnectionStatus } from "../entity/campus-connection.model";
 import { EventStatus } from "../entity/enums/event-status.enum";
 import { OpportunityType } from "../entity/enums/opportunity-type.enum";
 import { CreateEventReqDto } from "../dto/request/create-event.req.dto";
+import { CreateClubReqDto } from "../dto/request/create-club.req.dto";
 import { CreateOpportunityReqDto } from "../dto/request/create-opportunity.req.dto";
 import { CampusEventResDto } from "../dto/response/campus-event.res.dto";
 import { CampusClubResDto } from "../dto/response/campus-club.res.dto";
@@ -21,6 +26,7 @@ export class ConnectService {
   constructor(
     private readonly data: ConnectDataService,
     private readonly tenantContext: TenantContextService,
+    private readonly notifications: NotificationService,
   ) {}
 
   private get namespace(): string {
@@ -115,11 +121,13 @@ export class ConnectService {
     return list.map((c) => {
       const members = Array.isArray(c.membersData) ? c.membersData : [];
       const isJoined = Boolean(userId && members.some((m: any) => m.userId === userId));
+      const achievements = Array.isArray(c.achievementsData) ? c.achievementsData : [];
       return {
         id: c.id,
         name: c.name,
         category: c.category,
         description: c.description,
+        overview: c.overview || null,
         leadUserId: c.leadUserId,
         leadName: c.leadName,
         meetingSchedule: c.meetingSchedule,
@@ -130,6 +138,7 @@ export class ConnectService {
         status: c.status,
         isJoined,
         members,
+        achievements,
       };
     });
   }
@@ -142,12 +151,14 @@ export class ConnectService {
 
     const members = Array.isArray(club.membersData) ? club.membersData : [];
     const isJoined = Boolean(userId && members.some((m: any) => m.userId === userId));
+    const achievements = Array.isArray(club.achievementsData) ? club.achievementsData : [];
 
     return {
       id: club.id,
       name: club.name,
       category: club.category,
       description: club.description,
+      overview: club.overview || null,
       leadUserId: club.leadUserId,
       leadName: club.leadName,
       meetingSchedule: club.meetingSchedule,
@@ -158,6 +169,7 @@ export class ConnectService {
       status: club.status,
       isJoined,
       members,
+      achievements,
     };
   }
 
@@ -216,12 +228,14 @@ export class ConnectService {
 
     club.membersData = members;
     const saved = await this.data.saveClub(this.namespace, club);
+    const achievements = Array.isArray(saved.achievementsData) ? saved.achievementsData : [];
 
     return {
       id: saved.id,
       name: saved.name,
       category: saved.category,
       description: saved.description,
+      overview: saved.overview || null,
       leadUserId: saved.leadUserId,
       leadName: saved.leadName,
       meetingSchedule: saved.meetingSchedule,
@@ -232,22 +246,156 @@ export class ConnectService {
       status: saved.status,
       isJoined,
       members,
+      achievements,
+    };
+  }
+
+  async createClub(userId: string, body: CreateClubReqDto): Promise<CampusClubResDto> {
+    let fullName = body.leadName?.trim() || "";
+    let usn: string | null = null;
+    let department = "Campus";
+    let batch = "2024";
+
+    try {
+      const dirInfo = await this.data.findMemberById(this.namespace, userId);
+      if (dirInfo?.directory) {
+        if (!fullName) fullName = dirInfo.directory.fullName;
+        usn = dirInfo.directory.usn || null;
+        department = dirInfo.directory.department || department;
+        batch = dirInfo.directory.batch || batch;
+      }
+    } catch {
+      // Fallback
+    }
+
+    if (!fullName) {
+      fullName = "Campus Lead";
+    }
+
+    const club = new CampusClub();
+    club.id = `club-${randomUUID().slice(0, 8)}`;
+    club.name = body.name.trim();
+    club.category = body.category.trim();
+    club.description = body.description.trim();
+    club.overview = body.overview?.trim() || null;
+    club.leadUserId = userId;
+    club.leadName = fullName;
+    club.meetingSchedule = body.meetingSchedule?.trim() || null;
+    club.roomOrVenue = body.roomOrVenue?.trim() || null;
+    club.contactEmail = body.contactEmail?.trim() || null;
+    club.bannerKey = body.bannerKey?.trim() || null;
+    club.memberCount = 1;
+    club.status = "ACTIVE";
+    club.createdBy = userId;
+
+    if (typeof body.achievements === "string" && body.achievements.trim()) {
+      const rawText = body.achievements as string;
+      const lines = rawText.split("\n").map((l: string) => l.trim()).filter(Boolean);
+      club.achievementsData = lines.map((line: string) => ({
+        id: `ach-${randomUUID().slice(0, 8)}`,
+        clubId: club.id,
+        title: line.replace(/^[•\-\*]\s*/, ""),
+        description: "",
+        badgeText: "Milestone 🏆",
+        date: "2026",
+      }));
+    } else if (body.achievements && Array.isArray(body.achievements) && body.achievements.length > 0) {
+      club.achievementsData = body.achievements
+        .filter((a: any) => a && ((typeof a === "string" && a.trim()) || (typeof a === "object" && a.title && a.title.trim())))
+        .map((a: any) => {
+          if (typeof a === "string") {
+            return {
+              id: `ach-${randomUUID().slice(0, 8)}`,
+              clubId: club.id,
+              title: a.trim().replace(/^[•\-\*]\s*/, ""),
+              description: "",
+              badgeText: "Milestone 🏆",
+              date: "2026",
+            };
+          }
+          return {
+            id: `ach-${randomUUID().slice(0, 8)}`,
+            clubId: club.id,
+            title: a.title.trim(),
+            description: a.description?.trim() || "",
+            badgeText: a.badgeText?.trim() || "Milestone 🏆",
+            date: a.date?.trim() || "2026",
+          };
+        });
+    } else {
+      club.achievementsData = [];
+    }
+
+    const founderMember = {
+      userId,
+      fullName,
+      clubRole: "Club Founder & Lead",
+      department,
+      batch,
+      usn,
+      initials: this.initials(fullName),
+      isLead: true,
+    };
+    club.membersData = [founderMember];
+
+    const saved = await this.data.saveClub(this.namespace, club);
+
+    return {
+      id: saved.id,
+      name: saved.name,
+      category: saved.category,
+      description: saved.description,
+      overview: saved.overview || null,
+      leadUserId: saved.leadUserId,
+      leadName: saved.leadName,
+      meetingSchedule: saved.meetingSchedule,
+      roomOrVenue: saved.roomOrVenue,
+      contactEmail: saved.contactEmail,
+      memberCount: saved.memberCount,
+      bannerKey: saved.bannerKey,
+      status: saved.status,
+      isJoined: true,
+      members: club.membersData,
+      achievements: saved.achievementsData || [],
     };
   }
 
   async getOpportunities(type?: OpportunityType): Promise<CampusOpportunityResDto[]> {
     const list = await this.data.findOpportunities(this.namespace, type);
-    return list.map((o) => ({
-      id: o.id,
-      title: o.title,
-      company: o.company,
-      type: o.type,
-      location: o.location,
-      stipendOrSalary: o.stipendOrSalary,
-      description: o.description,
-      applyUrl: o.applyUrl,
-      deadline: o.deadline ? new Date(o.deadline).toISOString() : null,
-    }));
+    const userIds = Array.from(new Set(list.map((o) => o.createdBy).filter((id) => id && id !== "system")));
+    const [creatorMap, defaultAdmin] = await Promise.all([
+      this.data.findCreatorProfiles(this.namespace, userIds),
+      this.data.findDefaultPlacementAdmin(this.namespace),
+    ]);
+
+    const fallbackAdminId = defaultAdmin?.id || "22222222-2222-4222-8222-222222222224";
+
+    return list.map((o) => {
+      const creator = creatorMap.get(o.createdBy);
+      const isSystem = !o.createdBy || o.createdBy === "system";
+      const resolvedCreatorId = isSystem ? fallbackAdminId : (o.createdBy || fallbackAdminId);
+      const resolvedName = creator?.fullName || (isSystem ? (defaultAdmin?.fullName || "Placement & Career Cell") : (o.company ? `${o.company} Recruiter` : "Campus Recruiter"));
+      const resolvedRole = creator?.role || (isSystem ? "CAMPUS_ADMIN" : "Recruiter");
+      const resolvedPhotoKey = creator?.photoKey || (isSystem ? defaultAdmin?.photoKey || null : null);
+      const resolvedEmail = creator?.email || (isSystem ? defaultAdmin?.email || null : null);
+
+      return {
+        id: o.id,
+        title: o.title,
+        company: o.company,
+        type: o.type,
+        location: o.location,
+        stipendOrSalary: o.stipendOrSalary,
+        description: o.description,
+        applyUrl: o.applyUrl,
+        deadline: o.deadline ? new Date(o.deadline).toISOString() : null,
+        createdBy: resolvedCreatorId,
+        creatorName: resolvedName,
+        creatorRole: resolvedRole,
+        creatorPhotoKey: resolvedPhotoKey,
+        creatorEmail: resolvedEmail,
+      };
+    });
   }
 
   async createOpportunity(userId: string, body: CreateOpportunityReqDto): Promise<CampusOpportunityResDto> {
@@ -277,6 +425,8 @@ export class ConnectService {
     opp.createdBy = userId;
 
     const saved = await this.data.createOpportunity(this.namespace, opp);
+    const creatorProfiles = await this.data.findCreatorProfiles(this.namespace, [userId]);
+    const creator = creatorProfiles.get(userId);
 
     return {
       id: saved.id,
@@ -288,6 +438,11 @@ export class ConnectService {
       description: saved.description,
       applyUrl: saved.applyUrl,
       deadline: saved.deadline ? new Date(saved.deadline).toISOString() : null,
+      createdBy: saved.createdBy,
+      creatorName: creator?.fullName || null,
+      creatorRole: creator?.role || null,
+      creatorPhotoKey: creator?.photoKey || null,
+      creatorEmail: creator?.email || null,
     };
   }
 
@@ -449,6 +604,22 @@ export class ConnectService {
 
     await this.data.saveConnection(this.namespace, conn);
 
+    const requester = await this.data.findMemberById(this.namespace, requesterId);
+    const requesterName = requester?.directory?.fullName || "Someone";
+    void this.notifications.notify({
+      userIds: [receiverId],
+      category: NotificationCategory.CONNECT,
+      type: NotificationType.CONNECTION_REQUEST,
+      title: "New connection request",
+      body: `${requesterName} wants to connect with you`,
+      actorId: requesterId,
+      data: {
+        screen: "connect",
+        connectionId: conn.id,
+        requesterUserId: requesterId,
+      },
+    });
+
     return {
       status: "PENDING",
       message: "Connection request sent",
@@ -494,6 +665,24 @@ export class ConnectService {
 
     const nextStatus = action === "ACCEPT" ? ConnectionStatus.ACCEPTED : ConnectionStatus.REJECTED;
     await this.data.updateConnectionStatus(this.namespace, connectionId, nextStatus);
+
+    if (action === "ACCEPT") {
+      const accepter = await this.data.findMemberById(this.namespace, userId);
+      const accepterName = accepter?.directory?.fullName || "Someone";
+      void this.notifications.notify({
+        userIds: [conn.requesterUserId],
+        category: NotificationCategory.CONNECT,
+        type: NotificationType.CONNECTION_ACCEPTED,
+        title: "Connection accepted",
+        body: `${accepterName} accepted your connection request`,
+        actorId: userId,
+        data: {
+          screen: "connect",
+          connectionId: conn.id,
+          userId,
+        },
+      });
+    }
 
     return {
       status: nextStatus,

@@ -1,6 +1,9 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
+import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
+import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
+import { NotificationService } from "src/modules/notification/service/notification.service";
 import { ChatDataService } from "./chat-data.service";
 import { ChatThread } from "../entity/chat-thread.model";
 import { ChatParticipant } from "../entity/chat-participant.model";
@@ -17,6 +20,7 @@ export class ChatService {
   constructor(
     private readonly data: ChatDataService,
     private readonly tenantContext: TenantContextService,
+    private readonly notifications: NotificationService,
   ) {}
 
   private get namespace(): string {
@@ -404,18 +408,23 @@ export class ChatService {
   }
 
   async startDirectChat(userId: string, recipientUserId: string): Promise<ChatThreadResDto> {
-    if (userId === recipientUserId) {
+    const targetRecipientId =
+      recipientUserId === "system" || recipientUserId === "placement-officer"
+        ? "22222222-2222-4222-8222-222222222224"
+        : recipientUserId;
+
+    if (userId === targetRecipientId) {
       throw new BadRequestException("You cannot start a chat with yourself");
     }
 
     // Verify recipient exists
-    const recipientUser = await this.data.findDirectoryUserById(this.namespace, recipientUserId);
+    const recipientUser = await this.data.findDirectoryUserById(this.namespace, targetRecipientId);
     if (!recipientUser) {
       throw new NotFoundException("Recipient user not found on this campus");
     }
 
     // Check if a direct thread already exists
-    let thread = await this.data.findDirectThreadBetween(this.namespace, userId, recipientUserId);
+    let thread = await this.data.findDirectThreadBetween(this.namespace, userId, targetRecipientId);
     if (!thread) {
       const threadId = randomUUID();
       thread = new ChatThread();
@@ -439,7 +448,7 @@ export class ChatService {
       const p2 = new ChatParticipant();
       p2.id = randomUUID();
       p2.threadId = threadId;
-      p2.userId = recipientUserId;
+      p2.userId = targetRecipientId;
       p2.createdBy = userId;
       p2.updatedBy = userId;
       await this.data.saveParticipant(this.namespace, p2);
@@ -507,6 +516,22 @@ export class ChatService {
     await this.data.saveThread(this.namespace, thread);
 
     const userProfile = await this.data.findDirectoryUserById(this.namespace, userId);
+    const senderName = userProfile?.directory.fullName || "Someone";
+
+    const recipientIds = participants.map((p) => p.userId).filter((id) => id !== userId);
+    void this.notifications.notify({
+      userIds: recipientIds,
+      category: NotificationCategory.MESSAGES,
+      type: NotificationType.CHAT_MESSAGE,
+      title: thread.type === ChatThreadType.GROUP ? thread.name || "Group chat" : senderName,
+      body: cleanContent.slice(0, 140),
+      actorId: userId,
+      data: {
+        screen: "chat",
+        threadId,
+        messageId: savedMsg.id,
+      },
+    });
 
     return {
       id: savedMsg.id,
