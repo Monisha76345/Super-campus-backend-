@@ -34,9 +34,17 @@ import { UserRepository } from "../repository/user.repository";
 import { collegeEmailDomain, isCollegeEmail, normalizeMobile } from "./college-email";
 import { DirectoryCsvRow, parseDirectoryCsv } from "./directory-csv";
 import { parseDirectoryExcel } from "./directory-excel";
+import { getAuditContext } from "src/core/audit/audit-context";
+import {
+  ACCOUNT_DELETION_REASONS,
+  AccountDeletionReason,
+  DeleteAccountReqDto,
+} from "../dto/request/delete-account.req.dto";
+import { DeleteAccountResDto } from "../dto/response/delete-account.res.dto";
 import { UserDataService } from "./user-data.service";
 
 export const GLOBAL_NAMESPACE = "global";
+export const ACCOUNT_DELETION_GRACE_DAYS = 30;
 
 export type LoginLookup =
   | { kind: "ok"; account: SessionAccount }
@@ -874,6 +882,129 @@ export class UserService {
     user.theme = theme;
     await this.data.saveUser(namespace, user);
     return { theme };
+  }
+
+  /**
+   * Controlled account deletion (not a full campus-record wipe):
+   * 1) Disable login + soft-delete personal account/profile now
+   * 2) After grace period, hard-delete personal account/profile only
+   * Institutional records (outpass, directory history, admin/security/financial data) are retained.
+   */
+  async requestAccountDeletion(userId: string, dto: DeleteAccountReqDto): Promise<DeleteAccountResDto> {
+    if (!dto.confirmed) {
+      throw new BadRequestException("Confirm permanent deletion to continue");
+    }
+    if (!(ACCOUNT_DELETION_REASONS as readonly string[]).includes(dto.reason)) {
+      throw new BadRequestException("Invalid deletion reason");
+    }
+    if (dto.reason === "others" && !dto.reasonDetail?.trim()) {
+      throw new BadRequestException("Please write your reason");
+    }
+
+    const namespace = this.tenantContext.getTenantId();
+    const audit = getAuditContext();
+    const actorId = audit.userId ?? userId;
+
+    const user = await this.data.findUserById(namespace, userId);
+    if (!user) {
+      throw new NotFoundException("Account not found");
+    }
+
+    const directory = await this.data.findDirectoryById(namespace, user.directoryId);
+    const deletedAt = new Date();
+
+    await this.data.transaction(namespace, async (repo) => {
+      const current = await repo.findUserById(userId);
+      if (!current) {
+        throw new NotFoundException("Account not found");
+      }
+
+      current.status = AccountStatus.DISABLED;
+      current.deletionReason = dto.reason as AccountDeletionReason;
+      current.deletionReasonDetail =
+        dto.reason === "others" ? dto.reasonDetail?.trim().slice(0, 500) ?? null : dto.reasonDetail?.trim()?.slice(0, 500) ?? null;
+      current.updatedBy = actorId;
+      current.deletedBy = actorId;
+      await repo.saveUser(current);
+      await repo.softDeleteUserAccount(current);
+
+      const profile = await repo.findProfileByUserId(userId);
+      if (profile) {
+        profile.updatedBy = actorId;
+        profile.deletedBy = actorId;
+        await repo.saveProfile(profile);
+        await repo.softDeleteProfile(profile);
+      }
+
+      if (directory) {
+        const dir = await repo.findDirectoryById(directory.id);
+        if (dir) {
+          dir.status = DirectoryStatus.DISABLED;
+          dir.updatedBy = actorId;
+          await repo.saveDirectory(dir);
+        }
+      }
+
+      try {
+        await repo.softDeleteDeviceTokensForUser(userId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "unknown";
+        this.logger.warn(`Could not soft-delete device tokens for ${userId}: ${message}`);
+      }
+    });
+
+    if (directory) {
+      await this.removeGlobalLogin(namespace, directory.id);
+    }
+
+    const hardDeleteAfter = new Date(deletedAt.getTime() + ACCOUNT_DELETION_GRACE_DAYS * 24 * 60 * 60 * 1000);
+    this.logger.log(
+      `Account deletion scheduled for user ${userId} on ${namespace}; hard delete after ${hardDeleteAfter.toISOString()}`,
+    );
+
+    return {
+      scheduled: true,
+      hardDeleteAfter: hardDeleteAfter.toISOString(),
+      gracePeriodDays: ACCOUNT_DELETION_GRACE_DAYS,
+    };
+  }
+
+  /**
+   * Hard-delete personal account/profile rows past the grace period.
+   * Never deletes outpass, payments, disciplinary, or college directory identity rows.
+   */
+  async purgeExpiredDeletedAccounts(): Promise<number> {
+    const database = this.config.get<{ namespaces: string[] }>("database");
+    const namespaces = (database?.namespaces ?? []).filter((ns) => ns !== GLOBAL_NAMESPACE);
+    const cutoff = new Date(Date.now() - ACCOUNT_DELETION_GRACE_DAYS * 24 * 60 * 60 * 1000);
+    let purged = 0;
+
+    for (const namespace of namespaces) {
+      let due: UserAccount[] = [];
+      try {
+        due = await this.data.findUsersDueForHardDelete(namespace, cutoff);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "unknown";
+        this.logger.warn(`Purge scan failed for ${namespace}: ${message}`);
+        continue;
+      }
+
+      for (const row of due) {
+        try {
+          if (row.directoryId) {
+            await this.removeGlobalLogin(namespace, row.directoryId);
+          }
+          await this.data.hardDeleteAccountCascade(namespace, row.id);
+          purged += 1;
+          this.logger.log(`Hard-deleted account ${row.id} on ${namespace}`);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "unknown";
+          this.logger.error(`Hard-delete failed for ${row.id} on ${namespace}: ${message}`);
+        }
+      }
+    }
+
+    return purged;
   }
 
   async findUserIdsByRoles(namespace: string, roles: DirectoryRole[]): Promise<string[]> {

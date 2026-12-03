@@ -93,4 +93,38 @@ export class UserDataService {
   async findUserIdsByRoles(namespace: string, roles: DirectoryRole[]): Promise<string[]> {
     return (await this.repo(namespace)).findUserIdsByRoles(roles);
   }
+
+  async softDeleteUserAccount(namespace: string, user: UserAccount): Promise<void> {
+    await (await this.repo(namespace)).softDeleteUserAccount(user);
+  }
+
+  async softDeleteProfile(namespace: string, profile: UserProfile): Promise<void> {
+    await (await this.repo(namespace)).softDeleteProfile(profile);
+  }
+
+  async softDeleteDeviceTokensForUser(namespace: string, userId: string): Promise<void> {
+    await (await this.repo(namespace)).softDeleteDeviceTokensForUser(userId);
+  }
+
+  async findUsersDueForHardDelete(namespace: string, cutoff: Date): Promise<UserAccount[]> {
+    return (await this.repo(namespace)).findUsersDueForHardDelete(cutoff);
+  }
+
+  /**
+   * Hard-delete personal account artifacts only.
+   * Does NOT delete campus_directory, outpass, payments, or other institutional records.
+   */
+  async hardDeleteAccountCascade(namespace: string, userId: string): Promise<void> {
+    const repo = await this.repo(namespace);
+    await repo.unlinkDirectoryUser(userId);
+    await repo.hardDeleteProfileByUserId(userId);
+    try {
+      await repo.hardDeleteDeviceTokensForUser(userId);
+      await repo.hardDeleteNotificationPrefsForUser(userId);
+      await repo.hardDeleteNotificationsForUser(userId);
+    } catch {
+      // Tables may not exist on every namespace during early setup
+    }
+    await repo.hardDeleteUserAccount(userId);
+  }
 }

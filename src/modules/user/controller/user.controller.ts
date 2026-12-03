@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -18,8 +19,10 @@ import { ROLES } from "src/core/common/constants/roles";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { Roles } from "src/core/common/decorators/roles.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { DeleteAccountReqDto } from "../dto/request/delete-account.req.dto";
 import { PageQueryDto } from "../dto/request/page-query.dto";
 import { SetHosteliteReqDto } from "../dto/request/set-hostelite.req.dto";
+import { DeleteAccountResDto } from "../dto/response/delete-account.res.dto";
 import { DirectoryResDto } from "../dto/response/directory.res.dto";
 import { ImportBatchResDto } from "../dto/response/import-batch.res.dto";
 import { PendingAlumniPageResDto } from "../dto/response/pending-alumni.res.dto";
@@ -155,5 +158,24 @@ export class UserController {
   ): Promise<ApiResponseDto<{ theme: string }>> {
     const result = await this.userService.updateTheme(user.sub, body.theme);
     return ApiResponseDto.success(result, "Theme updated successfully");
+  }
+
+  @Delete("me")
+  @ApiOperation({
+    summary: "Request controlled account deletion",
+    description:
+      "Deletes the user's login/account and personal profile (scheduled hard-delete after 30 days). " +
+      "Does NOT erase institutional records the campus may need — e.g. hostel outpass, payments, " +
+      "disciplinary or administrative history. College directory rows are retained but login is disabled.",
+  })
+  async deleteMyAccount(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: DeleteAccountReqDto,
+  ): Promise<ApiResponseDto<DeleteAccountResDto>> {
+    const result = await this.userService.requestAccountDeletion(user.sub, body);
+    return ApiResponseDto.success(
+      result,
+      "Account deletion scheduled. Login is disabled now; personal profile data is removed after 30 days. Campus records such as outpass are retained.",
+    );
   }
 }
