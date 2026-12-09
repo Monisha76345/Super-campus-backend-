@@ -13,6 +13,9 @@ export class DirectoryResDto {
   @ApiProperty({ nullable: true })
   mobile: string | null;
 
+  @ApiProperty({ nullable: true, description: "Official parent / guardian phone for outpass SMS" })
+  parentPhone: string | null;
+
   @ApiProperty({ example: "STUDENT" })
   role: string;
 

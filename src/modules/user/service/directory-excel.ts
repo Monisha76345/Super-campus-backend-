@@ -14,6 +14,7 @@ export const DIRECTORY_EXCEL_COLUMNS = [
   { key: "hostelite", header: "hostelite", width: 12 },
   { key: "role", header: "role", width: 12 },
   { key: "mobile", header: "mobile", width: 14 },
+  { key: "parentPhone", header: "parentPhone", width: 16 },
 ] as const;
 
 export const DIRECTORY_EXCEL_TEMPLATE_FILENAME = "campus-directory-template.xlsx";

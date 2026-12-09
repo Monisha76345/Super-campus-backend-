@@ -22,6 +22,7 @@ import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
 import { DeleteAccountReqDto } from "../dto/request/delete-account.req.dto";
 import { PageQueryDto } from "../dto/request/page-query.dto";
 import { SetHosteliteReqDto } from "../dto/request/set-hostelite.req.dto";
+import { SetParentPhoneReqDto } from "../dto/request/set-parent-phone.req.dto";
 import { DeleteAccountResDto } from "../dto/response/delete-account.res.dto";
 import { DirectoryResDto } from "../dto/response/directory.res.dto";
 import { ImportBatchResDto } from "../dto/response/import-batch.res.dto";
@@ -71,7 +72,7 @@ export class UserController {
   @ApiOperation({
     summary: "Import the college directory",
     description:
-      "Accepts the Excel template (.xlsx) or CSV with columns: USN, full name, college email, password, department, batch, program, hostelite (yes/no), role, mobile. Download GET /users/import/template first.",
+      "Accepts the Excel template (.xlsx) or CSV with columns: USN, full name, college email, password, department, batch, program, hostelite (yes/no), role, mobile, parentPhone. Download GET /users/import/template first.",
   })
   async importDirectory(
     @CurrentUser() user: JwtPayload,
@@ -94,6 +95,14 @@ export class UserController {
     return ApiResponseDto.success(result, "Success");
   }
 
+  @Get("directory/:usn")
+  @Roles(ROLES.WARDEN, ROLES.SUPER_ADMIN, ROLES.CAMPUS_ADMIN)
+  @ApiOperation({ summary: "Look up a campus directory record by USN (Warden / Super Admin)" })
+  async getDirectoryByUsn(@Param("usn") usn: string): Promise<ApiResponseDto<DirectoryResDto>> {
+    const result = await this.userService.getDirectoryByUsn(usn);
+    return ApiResponseDto.success(result, "Success");
+  }
+
   @Patch("directory/:usn/hostelite")
   @Roles(ROLES.WARDEN, ROLES.SUPER_ADMIN, ROLES.CAMPUS_ADMIN)
   @ApiOperation({ summary: "Mark a student as a hostelite or a day scholar (Warden / Super Admin)" })
@@ -104,6 +113,20 @@ export class UserController {
   ): Promise<ApiResponseDto<DirectoryResDto>> {
     const result = await this.userService.setHostelite(user.sub, usn, body.isHostelite);
     return ApiResponseDto.success(result, "Success");
+  }
+
+  @Patch("directory/:usn/parent-phone")
+  @Roles(ROLES.WARDEN, ROLES.SUPER_ADMIN, ROLES.CAMPUS_ADMIN)
+  @ApiOperation({
+    summary: "Update a student's official parent phone for outpass SMS (Warden / Super Admin)",
+  })
+  async setParentPhone(
+    @CurrentUser() user: JwtPayload,
+    @Param("usn") usn: string,
+    @Body() body: SetParentPhoneReqDto,
+  ): Promise<ApiResponseDto<DirectoryResDto>> {
+    const result = await this.userService.setParentPhone(user.sub, usn, body.parentPhone);
+    return ApiResponseDto.success(result, "Parent phone updated successfully");
   }
 
   @Post("directory/:usn/alumni")

@@ -23,6 +23,10 @@ export class CampusDirectory extends BaseCamelCase {
   @Column({ type: "varchar", length: 20, nullable: true })
   mobile: string | null;
 
+  /** Official parent / guardian contact for hostel outpass SMS (students only). */
+  @Column({ type: "varchar", length: 25, nullable: true })
+  parentPhone: string | null;
+
   @Column({ type: "enum", enum: DirectoryRole })
   role: DirectoryRole;
 

@@ -30,6 +30,21 @@ export class OutpassService {
     private readonly notifications: NotificationService,
   ) {}
 
+  async getPrefill(userId: string): Promise<{
+    isHostelite: boolean;
+    parentPhone: string | null;
+    usn: string | null;
+    fullName: string;
+  }> {
+    const student = await this.user.getStudentForOutpass(userId);
+    return {
+      isHostelite: student.isHostelite,
+      parentPhone: student.parentPhone,
+      usn: student.usn,
+      fullName: student.fullName,
+    };
+  }
+
   async create(userId: string, body: CreateOutpassReqDto): Promise<OutpassResDto> {
     const namespace = this.tenantContext.getTenantId();
     const departure = new Date(body.departureTime);
@@ -71,7 +86,8 @@ export class OutpassService {
     outpass.studentName = student.fullName;
     outpass.usn = student.usn;
     outpass.roomNumber = body.roomNumber ?? null;
-    outpass.parentPhone = body.parentPhone?.trim() || null;
+    // Snapshot official parent phone from campus directory (ignore client-sent value)
+    outpass.parentPhone = student.parentPhone?.trim() || null;
     outpass.passType = effectivePassType;
     outpass.destination = body.destination.trim();
     outpass.reason = body.reason.trim();

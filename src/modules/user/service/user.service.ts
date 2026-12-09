@@ -152,6 +152,32 @@ export class UserService {
     return UserMapper.toDirectory(saved);
   }
 
+  async getDirectoryByUsn(usn: string): Promise<DirectoryResDto> {
+    const namespace = this.tenantContext.getTenantId();
+    const directory = await this.requireDirectory(namespace, usn);
+    return UserMapper.toDirectory(directory);
+  }
+
+  async setParentPhone(actorId: string, usn: string, parentPhoneRaw: string): Promise<DirectoryResDto> {
+    const namespace = this.tenantContext.getTenantId();
+    const directory = await this.requireDirectory(namespace, usn);
+    if (directory.role !== DirectoryRole.STUDENT) {
+      throw new BadRequestException("Parent phone applies only to students");
+    }
+    if (directory.status === DirectoryStatus.DISABLED) {
+      throw new BadRequestException("This account is disabled");
+    }
+    const normalized = normalizeMobile(parentPhoneRaw);
+    if (!normalized) {
+      throw new BadRequestException("Enter a valid parent phone number");
+    }
+    directory.parentPhone = normalized;
+    directory.updatedBy = actorId;
+    const saved = await this.data.saveDirectory(namespace, directory);
+    this.logger.log(`Updated parent phone for ${saved.usn} on ${namespace}`);
+    return UserMapper.toDirectory(saved);
+  }
+
   async convertToAlumni(actorId: string, usn: string): Promise<DirectoryResDto> {
     const namespace = this.tenantContext.getTenantId();
     const directory = await this.requireDirectory(namespace, usn);
@@ -162,6 +188,7 @@ export class UserService {
     directory.isHostelite = false;
     directory.status = DirectoryStatus.PENDING;
     directory.mobile = null;
+    directory.parentPhone = null;
     directory.updatedBy = actorId;
     const saved = await this.data.saveDirectory(namespace, directory);
     await this.disableCollegeLogin(namespace, saved, actorId);
@@ -556,6 +583,7 @@ export class UserService {
     directory.program = row.program;
     directory.role = row.role;
     directory.mobile = row.mobile;
+    directory.parentPhone = row.role === DirectoryRole.STUDENT ? row.parentPhone : null;
     directory.isHostelite = row.role === DirectoryRole.STUDENT ? row.isHostelite : false;
     directory.status = row.role === DirectoryRole.ALUMNI ? DirectoryStatus.PENDING : DirectoryStatus.ACTIVE;
     directory.userId = null;
@@ -573,6 +601,9 @@ export class UserService {
     if (row.mobileProvided) {
       existing.mobile = row.mobile;
     }
+    if (row.parentPhoneProvided) {
+      existing.parentPhone = row.role === DirectoryRole.STUDENT ? row.parentPhone : null;
+    }
     existing.department = row.department;
     existing.batch = row.batch;
     existing.program = row.program;
@@ -584,6 +615,9 @@ export class UserService {
       if (!row.mobileProvided) {
         existing.mobile = null;
       }
+      if (!row.parentPhoneProvided) {
+        existing.parentPhone = null;
+      }
     }
     existing.updatedBy = actorId;
   }
@@ -591,11 +625,15 @@ export class UserService {
   private sameDirectory(existing: CampusDirectory, row: DirectoryCsvRow): boolean {
     const personalSame = row.personalEmailProvided ? (existing.personalEmail ?? null) === row.personalEmail : true;
     const mobileSame = row.mobileProvided ? (existing.mobile ?? null) === row.mobile : true;
+    const parentPhoneSame = row.parentPhoneProvided
+      ? (existing.parentPhone ?? null) === row.parentPhone
+      : true;
     return (
       existing.fullName === row.fullName &&
       existing.collegeEmail === row.collegeEmail &&
       personalSame &&
       mobileSame &&
+      parentPhoneSame &&
       (existing.department ?? null) === row.department &&
       (existing.batch ?? null) === row.batch &&
       (existing.program ?? null) === row.program &&
@@ -780,6 +818,7 @@ export class UserService {
     fullName: string;
     usn: string | null;
     isHostelite: boolean;
+    parentPhone: string | null;
   }> {
     const namespace = this.tenantContext.getTenantId();
     const user = await this.data.findUserById(namespace, userId);
@@ -797,6 +836,7 @@ export class UserService {
       fullName,
       usn: directory?.usn ?? null,
       isHostelite,
+      parentPhone: directory?.parentPhone ?? null,
     };
   }
 
