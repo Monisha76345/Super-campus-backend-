@@ -25,6 +25,7 @@ import { ConnectModule } from "./modules/connect/connect.module";
 import { CommunityModule } from "./modules/community/community.module";
 import { SportsModule } from "./modules/sports/sports.module";
 import { FoodModule } from "./modules/food/food.module";
+import { StoreModule } from "./modules/store/store.module";
 import { NotificationModule } from "./modules/notification/notification.module";
 
 @Module({
@@ -50,6 +51,7 @@ import { NotificationModule } from "./modules/notification/notification.module";
     CommunityModule,
     SportsModule,
     FoodModule,
+    StoreModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

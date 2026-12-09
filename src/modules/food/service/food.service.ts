@@ -310,7 +310,7 @@ export class FoodService {
       .find(Boolean);
     if (!token) {
       this.logger.error(`ChangePay external login returned no token for user ${userId}`);
-      throw new BadRequestException("Unable to start food ordering session");
+      throw new BadRequestException("Unable to start ChangePay commerce session");
     }
 
     await this.redis.set(cacheKey, token, VENDOR_JWT_TTL_SECONDS);

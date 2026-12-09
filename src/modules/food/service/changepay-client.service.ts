@@ -38,7 +38,7 @@ export class ChangePayClientService {
   requireConfigured(): void {
     if (!this.isConfigured()) {
       throw new ServiceUnavailableException(
-        "Campus food ordering is not configured. Set CHANGEPAY_BASE_URL, CHANGEPAY_THIRD_PARTY_ID, CHANGEPAY_EXTERNAL_TOKEN, and CHANGEPAY_CLUSTER_ID.",
+        "ChangePay commerce is not configured. Set CHANGEPAY_BASE_URL, CHANGEPAY_THIRD_PARTY_ID, CHANGEPAY_EXTERNAL_TOKEN, and CHANGEPAY_CLUSTER_ID.",
       );
     }
   }
@@ -100,7 +100,7 @@ export class ChangePayClientService {
     } catch (error) {
       const message = error instanceof Error ? error.message : "network error";
       this.logger.error(`ChangePay request failed: ${message}`);
-      throw new BadGatewayException("Unable to reach ChangePay food services");
+      throw new BadGatewayException("Unable to reach ChangePay commerce services");
     }
 
     let payload: unknown = null;
