@@ -27,7 +27,7 @@ export class CampusEvent {
   @Column({ name: "registered_count", type: "int", default: 0 })
   registeredCount: number;
 
-  @Column({ name: "banner_key", type: "varchar", length: 100, nullable: true })
+  @Column({ name: "banner_key", type: "varchar", length: 512, nullable: true })
   bannerKey: string | null;
 
   @Column({ name: "google_forms_url", type: "varchar", length: 500, nullable: true })
