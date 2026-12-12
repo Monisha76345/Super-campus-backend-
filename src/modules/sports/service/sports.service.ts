@@ -1,10 +1,10 @@
 import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
-  NotFoundException,
+  Logger,
 } from "@nestjs/common";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { randomBytes } from "crypto";
 import { v4 as uuidv4 } from "uuid";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
@@ -25,22 +25,13 @@ import { SportsBooking } from "../entity/sports-booking.model";
 import { SportsBookingPlayer } from "../entity/sports-booking-player.model";
 import { SportsFacilityClosure } from "../entity/sports-facility-closure.model";
 import { SportsFacility } from "../entity/sports-facility.model";
+import type { SlotAvailability } from "../types/sports.types";
 import { SportsDataService } from "./sports-data.service";
-
-export interface SlotAvailability {
-  startTime: string; // "06:00:00"
-  endTime: string;   // "07:00:00"
-  status: "AVAILABLE" | "BOOKED" | "BLOCKED" | "PAST";
-  blockedReason?: string;
-  bookingId?: string;
-  isOpenGame?: boolean;
-  currentPlayers?: number;
-  maxPlayers?: number;
-}
-
 
 @Injectable()
 export class SportsService {
+  private readonly logger = new Logger(SportsService.name);
+
   constructor(
     private readonly dataService: SportsDataService,
     private readonly notifications: NotificationService,
@@ -58,11 +49,21 @@ export class SportsService {
     namespace: string,
     id: string,
   ): Promise<SportsFacility> {
-    const facility = await this.dataService.findFacilityById(namespace, id);
-    if (!facility) {
-      throw new NotFoundException(`Sports facility with id ${id} not found`);
+    try {
+      this.logger.debug(`getFacilityById facilityId=${id}`);
+      const facility = await this.dataService.findFacilityById(namespace, id);
+      if (!facility) {
+        throw new HttpException(`Sports facility with id ${id} not found`, HttpStatus.NOT_FOUND);
+      }
+      return facility;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.getFacilityById facilityId=${id}`,
+        "Could not load the facility",
+      );
     }
-    return facility;
   }
 
   // ---------------- Slot Availability Engine ----------------
@@ -71,6 +72,8 @@ export class SportsService {
     facilityId: string,
     date: string,
   ): Promise<{ facility: SportsFacility; date: string; slots: SlotAvailability[] }> {
+    try {
+      this.logger.debug(`getSlotAvailability facilityId=${facilityId} date=${date}`);
     const facility = await this.getFacilityById(namespace, facilityId);
     const bookings = await this.dataService.findActiveBookingsForFacilityDate(
       namespace,
@@ -163,6 +166,14 @@ export class SportsService {
     }
 
     return { facility, date, slots };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.getSlotAvailability facilityId=${facilityId} date=${date}`,
+        "Could not load slot availability",
+      );
+    }
   }
 
   // ---------------- Create Court Booking ----------------
@@ -171,6 +182,8 @@ export class SportsService {
     user: { id: string; fullName?: string; usn?: string },
     dto: CreateBookingDto,
   ): Promise<SportsBooking & { players: SportsBookingPlayer[] }> {
+    try {
+      this.logger.debug(`createBooking facilityId=${dto.facilityId} userId=${user.id}`);
     const facility = await this.getFacilityById(namespace, dto.facilityId);
 
     // 0. Enforce 2-Day Advance Booking Limit (can only book up to 2 days)
@@ -180,11 +193,12 @@ export class SportsService {
     const todayObj = new Date(todayStr + "T00:00:00Z");
     const diffDays = Math.round((bookingDateObj.getTime() - todayObj.getTime()) / (1000 * 60 * 60 * 24));
     if (diffDays < 0) {
-      throw new BadRequestException("Cannot book slots in the past.");
+      throw new HttpException("Cannot book slots in the past.", HttpStatus.BAD_REQUEST);
     }
     if (diffDays > 1) {
-      throw new BadRequestException(
+      throw new HttpException(
         "Booking limit: Courts can only be booked up to 2 days in advance (Today and Tomorrow).",
+        HttpStatus.BAD_REQUEST,
       );
     }
 
@@ -213,8 +227,9 @@ export class SportsService {
         (cStart === "00:00" && cEnd >= "22:00") ||
         (startKey >= cStart && startKey < cEnd)
       ) {
-        throw new BadRequestException(
+        throw new HttpException(
           `Court bookings on ${dto.bookingDate} have been called off by administration: ${c.reason || "No bookings permitted."}`,
+          HttpStatus.BAD_REQUEST,
         );
       }
     }
@@ -227,8 +242,9 @@ export class SportsService {
       startTime,
     );
     if (conflict) {
-      throw new ConflictException(
+      throw new HttpException(
         `This court is already reserved for ${startTime.slice(0, 5)} on ${dto.bookingDate}`,
+        HttpStatus.CONFLICT,
       );
     }
 
@@ -239,8 +255,9 @@ export class SportsService {
       new Date().toISOString().slice(0, 10),
     );
     if (activeCount >= 3) {
-      throw new BadRequestException(
+      throw new HttpException(
         "Fair play limit: You already have 3 active future bookings. Complete or cancel one first.",
+        HttpStatus.BAD_REQUEST,
       );
     }
 
@@ -323,6 +340,14 @@ export class SportsService {
       location: facility.location,
       players: playersList,
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.createBooking userId=${user.id} facilityId=${dto.facilityId}`,
+        "Could not create the booking",
+      );
+    }
   }
 
   // ---------------- Join Game By Code ----------------
@@ -331,20 +356,22 @@ export class SportsService {
     user: { id: string; fullName?: string; usn?: string },
     inviteCode: string,
   ): Promise<SportsBooking & { players: SportsBookingPlayer[] }> {
+    try {
+      this.logger.debug(`joinGameByCode userId=${user.id} inviteCode=${inviteCode}`);
     const booking = await this.dataService.findBookingByInviteCode(
       namespace,
       inviteCode,
     );
     if (!booking) {
-      throw new NotFoundException(`No game found with invitation code "${inviteCode}".`);
+      throw new HttpException(`No game found with invitation code "${inviteCode}".`, HttpStatus.NOT_FOUND);
     }
 
     if (booking.status !== BookingStatus.CONFIRMED) {
-      throw new BadRequestException("This court booking is cancelled or already completed.");
+      throw new HttpException("This court booking is cancelled or already completed.", HttpStatus.BAD_REQUEST);
     }
 
     if (booking.currentPlayersCount >= booking.maxPlayers) {
-      throw new BadRequestException("This match roster is already full.");
+      throw new HttpException("This match roster is already full.", HttpStatus.BAD_REQUEST);
     }
 
     // Check if already a member
@@ -354,7 +381,7 @@ export class SportsService {
       user.id,
     );
     if (existingPlayer) {
-      throw new ConflictException("You are already registered in this game!");
+      throw new HttpException("You are already registered in this game!", HttpStatus.CONFLICT);
     }
 
     // Add Player with their own verified QR Token
@@ -392,6 +419,14 @@ export class SportsService {
     }
 
     return { ...updatedBooking, players };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.joinGameByCode userId=${user.id} inviteCode=${inviteCode}`,
+        "Could not join the game",
+      );
+    }
   }
 
   // ---------------- Add Teammate Manually ----------------
@@ -401,15 +436,17 @@ export class SportsService {
     bookingId: string,
     dto: AddTeammateDto,
   ): Promise<SportsBookingPlayer> {
+    try {
+      this.logger.debug(`addTeammate bookingId=${bookingId} hostUserId=${hostUserId}`);
     const booking = await this.dataService.findBookingById(namespace, bookingId);
     if (!booking) {
-      throw new NotFoundException("Booking not found");
+      throw new HttpException("Booking not found", HttpStatus.NOT_FOUND);
     }
     if (booking.userId !== hostUserId) {
-      throw new ForbiddenException("Only the booking host can add teammates directly.");
+      throw new HttpException("Only the booking host can add teammates directly.", HttpStatus.FORBIDDEN);
     }
     if (booking.currentPlayersCount >= booking.maxPlayers) {
-      throw new BadRequestException("Match roster is already full.");
+      throw new HttpException("Match roster is already full.", HttpStatus.BAD_REQUEST);
     }
 
     const existingPlayer = await this.dataService.findPlayer(
@@ -418,7 +455,7 @@ export class SportsService {
       dto.userId,
     );
     if (existingPlayer) {
-      throw new ConflictException("Student is already in this team.");
+      throw new HttpException("Student is already in this team.", HttpStatus.CONFLICT);
     }
 
     const player = new SportsBookingPlayer();
@@ -449,6 +486,14 @@ export class SportsService {
     });
 
     return savedPlayer;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.addTeammate bookingId=${bookingId} hostUserId=${hostUserId}`,
+        "Could not add the teammate",
+      );
+    }
   }
 
   // ---------------- Get User's Bookings (Upcoming & Past) ----------------
@@ -456,6 +501,8 @@ export class SportsService {
     namespace: string,
     userId: string,
   ): Promise<Array<SportsBooking & { facilityName: string; sportType: string; venueType: string; location: string; myQrToken: string; myRole: PlayerRole; players: SportsBookingPlayer[] }>> {
+    try {
+      this.logger.debug(`getMyBookings userId=${userId}`);
     // 1. Get all player records for this user (both as host and teammate)
     const playerRecords = await this.dataService.findUserPlayerRecords(namespace, userId);
     if (!playerRecords.length) {
@@ -488,12 +535,22 @@ export class SportsService {
     }
 
     return result;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.getMyBookings userId=${userId}`,
+        "Could not load your bookings",
+      );
+    }
   }
 
   // ---------------- Get Open Games ----------------
   async getOpenGames(
     namespace: string,
   ): Promise<Array<SportsBooking & { facilityName: string; sportType: string; venueType: string; location: string }>> {
+    try {
+      this.logger.debug(`getOpenGames namespace=${namespace}`);
     const today = new Date().toISOString().slice(0, 10);
     const openBookings = await this.dataService.findOpenGames(namespace, today);
     const facilities = await this.dataService.findFacilities(namespace);
@@ -509,6 +566,14 @@ export class SportsService {
         location: fac?.location || "Campus Sports Area",
       };
     });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.getOpenGames namespace=${namespace}`,
+        "Could not load open games",
+      );
+    }
   }
 
   // ---------------- Cancel Booking ----------------
@@ -518,15 +583,17 @@ export class SportsService {
     bookingId: string,
     dto?: CancelBookingDto,
   ): Promise<SportsBooking> {
+    try {
+      this.logger.debug(`cancelBooking bookingId=${bookingId} userId=${userId}`);
     const booking = await this.dataService.findBookingById(namespace, bookingId);
     if (!booking) {
-      throw new NotFoundException("Booking not found");
+      throw new HttpException("Booking not found", HttpStatus.NOT_FOUND);
     }
     if (booking.userId !== userId) {
-      throw new ForbiddenException("Only the booking host can cancel this reservation.");
+      throw new HttpException("Only the booking host can cancel this reservation.", HttpStatus.FORBIDDEN);
     }
     if (booking.status === BookingStatus.CANCELLED) {
-      throw new BadRequestException("Booking is already cancelled.");
+      throw new HttpException("Booking is already cancelled.", HttpStatus.BAD_REQUEST);
     }
 
     booking.status = BookingStatus.CANCELLED;
@@ -548,6 +615,14 @@ export class SportsService {
       });
     }
     return saved;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.cancelBooking bookingId=${bookingId} userId=${userId}`,
+        "Could not cancel the booking",
+      );
+    }
   }
 
   // ---------------- Admin: Create Facility ----------------
@@ -556,6 +631,8 @@ export class SportsService {
     dto: CreateFacilityDto,
     actorId: string,
   ): Promise<SportsFacility> {
+    try {
+      this.logger.debug(`createFacility actorId=${actorId}`);
     const facility = new SportsFacility();
     facility.id = uuidv4();
     facility.campusId = namespace;
@@ -574,6 +651,14 @@ export class SportsService {
     facility.updatedBy = actorId;
 
     return this.dataService.saveFacility(namespace, facility);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.createFacility actorId=${actorId}`,
+        "Could not create the facility",
+      );
+    }
   }
 
   // ---------------- Admin: Call Off Day ----------------
@@ -582,13 +667,15 @@ export class SportsService {
     dto: CallOffDayDto,
     actorId: string,
   ): Promise<{ message: string; closuresCount: number }> {
+    try {
+      this.logger.debug(`callOffDay closureDate=${dto.closureDate} actorId=${actorId}`);
     const facilities =
       dto.facilityId === "ALL"
         ? await this.dataService.findFacilities(namespace)
         : [await this.getFacilityById(namespace, dto.facilityId)];
 
     if (!facilities.length) {
-      throw new NotFoundException("No facilities found to call off.");
+      throw new HttpException("No facilities found to call off.", HttpStatus.NOT_FOUND);
     }
 
     const startTime = dto.startTime
@@ -624,6 +711,14 @@ export class SportsService {
       message: `Bookings for ${dto.closureDate} called off successfully (${facilities.length} court(s)).`,
       closuresCount: facilities.length,
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.callOffDay closureDate=${dto.closureDate} actorId=${actorId}`,
+        "Could not call off bookings for that day",
+      );
+    }
   }
 
   // ---------------- Admin: Reopen Day ----------------
@@ -632,15 +727,25 @@ export class SportsService {
     dto: ReopenDayDto,
     actorId: string,
   ): Promise<{ message: string; reopenedCount: number }> {
-    const count = await this.dataService.deleteClosuresForFacilityDate(
-      namespace,
-      dto.facilityId,
-      dto.closureDate,
-    );
-    return {
-      message: `Bookings resumed successfully for ${dto.closureDate}.`,
-      reopenedCount: count,
-    };
+    try {
+      this.logger.debug(`reopenDay closureDate=${dto.closureDate} actorId=${actorId}`);
+      const count = await this.dataService.deleteClosuresForFacilityDate(
+        namespace,
+        dto.facilityId,
+        dto.closureDate,
+      );
+      return {
+        message: `Bookings resumed successfully for ${dto.closureDate}.`,
+        reopenedCount: count,
+      };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.reopenDay closureDate=${dto.closureDate} actorId=${actorId}`,
+        "Could not reopen bookings for that day",
+      );
+    }
   }
 
   // ---------------- Admin: Get Closures ----------------
@@ -659,6 +764,8 @@ export class SportsService {
     dto: UpdateFacilityTimingDto,
     actorId: string,
   ): Promise<SportsFacility> {
+    try {
+      this.logger.debug(`updateFacilityTiming facilityId=${facilityId} actorId=${actorId}`);
     const facility = await this.getFacilityById(namespace, facilityId);
 
     if (dto.openingTime) {
@@ -675,6 +782,14 @@ export class SportsService {
     facility.updatedBy = actorId;
 
     return this.dataService.saveFacility(namespace, facility);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsService.updateFacilityTiming facilityId=${facilityId} actorId=${actorId}`,
+        "Could not update facility timings",
+      );
+    }
   }
 }
 

@@ -1,10 +1,12 @@
 import "dotenv/config";
-import { Logger, ValidationPipe } from "@nestjs/common";
+import { HttpException, HttpStatus, Logger, ValidationPipe } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { NestFactory } from "@nestjs/core";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
+import { ErrorCode, HttpUserMessage } from "./core/common/http/http-messages";
+import { flattenValidationErrors } from "./core/common/http/validation-errors";
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -23,6 +25,17 @@ async function bootstrap() {
       forbidNonWhitelisted: true,
       transform: true,
       transformOptions: { enableImplicitConversion: true },
+      exceptionFactory: (errors) => {
+        const details = flattenValidationErrors(errors);
+        return new HttpException(
+          {
+            message: details[0]?.message ?? HttpUserMessage.VALIDATION,
+            code: ErrorCode.VALIDATION_ERROR,
+            details,
+          },
+          HttpStatus.BAD_REQUEST,
+        );
+      },
     }),
   );
 

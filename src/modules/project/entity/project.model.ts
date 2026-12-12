@@ -70,7 +70,7 @@ export class Project extends BaseCamelCase {
   @Column({ type: "varchar", length: 50, default: "3 - 6 Months" })
   duration: string;
 
-  @Column({ type: "varchar", length: 120, default: "NMIT North Campus" })
+  @Column({ type: "varchar", length: 120, default: "Campus" })
   location: string;
 
   @Column({

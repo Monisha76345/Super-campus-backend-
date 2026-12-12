@@ -6,6 +6,7 @@ import { ChatThreadType } from "../entity/enums/chat-thread-type.enum";
 import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
 import { UserProfile } from "src/modules/user/entity/profile.model";
 import { UserAccount } from "src/modules/user/entity/user.model";
+import { campusAdminEmail } from "src/core/common/constants/tenant.constants";
 
 export class ChatRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -94,12 +95,12 @@ export class ChatRepository {
             id: "11111111-1111-4111-8111-111111111113",
             fullName: "Placement & Career Cell",
             role: "CAMPUS_ADMIN",
-            collegeEmail: "campus.admin@nmit.ac.in",
+            collegeEmail: campusAdminEmail(),
             department: "Placement & Training",
           } as any,
           user: {
             id: "22222222-2222-4222-8222-222222222224",
-            email: "campus.admin@nmit.ac.in",
+            email: campusAdminEmail(),
             directoryId: "11111111-1111-4111-8111-111111111113",
           } as any,
           photoKey: null,

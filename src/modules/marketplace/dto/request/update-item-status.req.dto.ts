@@ -8,8 +8,8 @@ export class UpdateItemStatusReqDto {
     example: MarketplaceStatus.APPROVED,
     description: "New status for the marketplace item",
   })
-  @IsNotEmpty()
-  @IsEnum(MarketplaceStatus)
+  @IsNotEmpty({ message: "status is required" })
+  @IsEnum(MarketplaceStatus, { message: "status must be a valid marketplace status" })
   status: MarketplaceStatus;
 
   @ApiPropertyOptional({
@@ -17,7 +17,7 @@ export class UpdateItemStatusReqDto {
     maxLength: 255,
   })
   @IsOptional()
-  @IsString()
-  @MaxLength(255)
+  @IsString({ message: "rejectionReason must be text" })
+  @MaxLength(255, { message: "rejectionReason must be at most 255 characters" })
   rejectionReason?: string;
 }

@@ -1,0 +1,69 @@
+---
+description: Controllers, DTOs, mappers, Swagger, ApiResponseDto, and pagination
+globs: src/**/controller/*.ts,src/**/dto/**/*.ts,src/**/mapper/*.ts,src/**/*.controller.ts,src/**/*.dto.ts,src/**/*.mapper.ts
+alwaysApply: false
+---
+
+# API conventions
+
+## Response envelope (do not break clients)
+
+Controllers return `ApiResponseDto` on success. `AllExceptionsFilter` wraps errors into the same shape:
+
+```json
+{
+  "success": true,
+  "message": "Success",
+  "data": {},
+  "errorCode": null
+}
+```
+
+Error:
+
+```json
+{
+  "success": false,
+  "message": "Event not found",
+  "data": null,
+  "errorCode": "NOT_FOUND"
+}
+```
+
+- Success: `ApiResponseDto.success(result, "Events retrieved")`.
+- Lists with paging inside `data`: `{ data: ItemDto[], meta: PaginationMetaDto }` via `PaginationMetaDto.from(...)`.
+- Query params: `page` (default 1), `limit` (default 20, max 100) when paginating.
+- Do not change request/response field names without updating the mobile client.
+
+## Controllers
+
+- Thin: read params/body/user, call **one** service method, wrap in `ApiResponseDto`.
+- Controllers never catch; the global filter owns the error envelope.
+- Swagger: `@ApiTags`, `@ApiOperation`, and document success/error shapes already used in the module.
+- Auth: `JwtAuthGuard`; `@Public()` to opt out; `@Roles(...)` for role checks; `@CurrentUser()` for the caller.
+- Never inject Repository or DataService.
+
+## DTOs
+
+- Request DTOs: `class-validator` + `class-transformer` on every field; `@ApiProperty` / `@ApiPropertyOptional`.
+- **Every** `class-validator` decorator on a request/query DTO field must include an explicit `{ message: '...' }`. No bare `@IsString()`, `@MinLength(1)`, `@IsEmail()`, etc. `@IsOptional()` and `@ValidateIf(...)` do not need a message.
+- Messages are plain, field-specific, and actionable (e.g. `'title is required'`, `'otp must be exactly 6 digits'`). Never rely on default class-validator wording.
+- Response DTOs: exact client shape. Never return entities.
+- File names: `create-*.req.dto.ts`, `*.res.dto.ts`.
+
+```ts
+// BAD
+@IsString()
+@MinLength(1)
+title: string;
+
+// GOOD
+@IsString({ message: 'title must be text' })
+@MinLength(1, { message: 'title is required' })
+title: string;
+```
+
+## Mappers
+
+- Pure functions (or mapper module) in `mapper/`: entity ↔ DTO.
+- Services call mappers; avoid large inline object mapping in controllers/services when a mapper already exists or the mapping is non-trivial.

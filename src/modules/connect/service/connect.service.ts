@@ -1,6 +1,7 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
@@ -23,6 +24,8 @@ import { IncomingConnectionResDto } from "../dto/response/incoming-connection.re
 
 @Injectable()
 export class ConnectService {
+  private readonly logger = new Logger(ConnectService.name);
+
   constructor(
     private readonly data: ConnectDataService,
     private readonly tenantContext: TenantContextService,
@@ -52,8 +55,10 @@ export class ConnectService {
   }
 
   async getEvents(): Promise<CampusEventResDto[]> {
-    const list = await this.data.findEvents(this.namespace);
-    return list.map((e) => ({
+    try {
+      this.logger.debug("getEvents");
+      const list = await this.data.findEvents(this.namespace);
+      return list.map((e) => ({
       id: e.id,
       title: e.title,
       description: e.description,
@@ -68,20 +73,25 @@ export class ConnectService {
       formattedTime: `${this.formatTime(e.startsAt)} - ${this.formatTime(e.endsAt)}`,
       createdBy: e.createdBy,
     }));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "ConnectService.getEvents", "Could not load events");
+    }
   }
 
   async createEvent(userId: string, body: CreateEventReqDto): Promise<CampusEventResDto> {
-    const startDate = new Date(body.startsAt);
+    try {
+      this.logger.debug(`createEvent userId=${userId}`);
+      const startDate = new Date(body.startsAt);
     const endDate = new Date(body.endsAt);
 
     if (isNaN(startDate.getTime())) {
-      throw new BadRequestException("Invalid event start date/time");
+      throw new HttpException("Invalid event start date/time", HttpStatus.BAD_REQUEST);
     }
     if (isNaN(endDate.getTime())) {
-      throw new BadRequestException("Invalid event end date/time");
+      throw new HttpException("Invalid event end date/time", HttpStatus.BAD_REQUEST);
     }
     if (endDate <= startDate) {
-      throw new BadRequestException("Event end time must be after start time");
+      throw new HttpException("Event end time must be after start time", HttpStatus.BAD_REQUEST);
     }
 
     const event = new CampusEvent();
@@ -114,10 +124,20 @@ export class ConnectService {
       formattedTime: `${this.formatTime(saved.startsAt)} - ${this.formatTime(saved.endsAt)}`,
       createdBy: saved.createdBy,
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.createEvent userId=${userId}`,
+        "Could not create the event",
+      );
+    }
   }
 
   async getClubs(userId?: string): Promise<CampusClubResDto[]> {
-    const list = await this.data.findClubs(this.namespace);
+    try {
+      this.logger.debug("getClubs");
+      const list = await this.data.findClubs(this.namespace);
     return list.map((c) => {
       const members = Array.isArray(c.membersData) ? c.membersData : [];
       const isJoined = Boolean(userId && members.some((m: any) => m.userId === userId));
@@ -141,12 +161,17 @@ export class ConnectService {
         achievements,
       };
     });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "ConnectService.getClubs", "Could not load clubs");
+    }
   }
 
   async getClubDetails(clubId: string, userId?: string): Promise<CampusClubResDto> {
-    const club = await this.data.findClubById(this.namespace, clubId);
+    try {
+      this.logger.debug(`getClubDetails clubId=${clubId}`);
+      const club = await this.data.findClubById(this.namespace, clubId);
     if (!club) {
-      throw new NotFoundException("Club not found");
+      throw new HttpException("Club not found", HttpStatus.NOT_FOUND);
     }
 
     const members = Array.isArray(club.membersData) ? club.membersData : [];
@@ -171,12 +196,22 @@ export class ConnectService {
       members,
       achievements,
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.getClubDetails clubId=${clubId}`,
+        "Could not load club details",
+      );
+    }
   }
 
   async toggleJoinClub(clubId: string, user: JwtPayload): Promise<CampusClubResDto> {
-    const club = await this.data.findClubById(this.namespace, clubId);
+    try {
+      this.logger.debug(`toggleJoinClub clubId=${clubId} userId=${user.sub}`);
+      const club = await this.data.findClubById(this.namespace, clubId);
     if (!club) {
-      throw new NotFoundException("Club not found");
+      throw new HttpException("Club not found", HttpStatus.NOT_FOUND);
     }
 
     let members = Array.isArray(club.membersData) ? [...club.membersData] : [];
@@ -248,10 +283,20 @@ export class ConnectService {
       members,
       achievements,
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.toggleJoinClub clubId=${clubId} userId=${user.sub}`,
+        "Could not update club membership",
+      );
+    }
   }
 
   async createClub(userId: string, body: CreateClubReqDto): Promise<CampusClubResDto> {
-    let fullName = body.leadName?.trim() || "";
+    try {
+      this.logger.debug(`createClub userId=${userId}`);
+      let fullName = body.leadName?.trim() || "";
     let usn: string | null = null;
     let department = "Campus";
     let batch = "2024";
@@ -358,10 +403,20 @@ export class ConnectService {
       members: club.membersData,
       achievements: saved.achievementsData || [],
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.createClub userId=${userId}`,
+        "Could not create the club",
+      );
+    }
   }
 
   async getOpportunities(type?: OpportunityType): Promise<CampusOpportunityResDto[]> {
-    const list = await this.data.findOpportunities(this.namespace, type);
+    try {
+      this.logger.debug("getOpportunities");
+      const list = await this.data.findOpportunities(this.namespace, type);
     const userIds = Array.from(new Set(list.map((o) => o.createdBy).filter((id) => id && id !== "system")));
     const [creatorMap, defaultAdmin] = await Promise.all([
       this.data.findCreatorProfiles(this.namespace, userIds),
@@ -396,10 +451,20 @@ export class ConnectService {
         creatorEmail: resolvedEmail,
       };
     });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        "ConnectService.getOpportunities",
+        "Could not load opportunities",
+      );
+    }
   }
 
   async createOpportunity(userId: string, body: CreateOpportunityReqDto): Promise<CampusOpportunityResDto> {
-    let deadlineDate: Date | null = null;
+    try {
+      this.logger.debug(`createOpportunity userId=${userId}`);
+      let deadlineDate: Date | null = null;
     if (body.deadline && body.deadline.trim()) {
       deadlineDate = new Date(body.deadline.trim());
       if (isNaN(deadlineDate.getTime())) {
@@ -444,6 +509,14 @@ export class ConnectService {
       creatorPhotoKey: creator?.photoKey || null,
       creatorEmail: creator?.email || null,
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.createOpportunity userId=${userId}`,
+        "Could not publish the opportunity",
+      );
+    }
   }
 
   async getMembers(
@@ -454,8 +527,10 @@ export class ConnectService {
       query?: string;
     },
   ): Promise<ConnectMemberResDto[]> {
-    const list = await this.data.searchMembers(this.namespace, options || {});
-    // Exclude the current user so they never see their own profile in discovery
+    try {
+      this.logger.debug(`getMembers currentUserId=${currentUserId ?? "none"}`);
+      const list = await this.data.searchMembers(this.namespace, options || {});
+      // Exclude the current user so they never see their own profile in discovery
     const filteredList = currentUserId
       ? list.filter((item) => item.user.id !== currentUserId)
       : list;
@@ -514,15 +589,25 @@ export class ConnectService {
         connectionStatus: status,
       };
     });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.getMembers currentUserId=${currentUserId ?? "none"}`,
+        "Could not load members",
+      );
+    }
   }
 
   async getMemberById(
     currentUserId: string,
     targetUserId: string,
   ): Promise<ConnectMemberResDto> {
-    const member = await this.data.findMemberById(this.namespace, targetUserId);
+    try {
+      this.logger.debug(`getMemberById currentUserId=${currentUserId} targetUserId=${targetUserId}`);
+      const member = await this.data.findMemberById(this.namespace, targetUserId);
     if (!member) {
-      throw new NotFoundException("Member not found");
+      throw new HttpException("Member not found", HttpStatus.NOT_FOUND);
     }
 
     const { user, directory, profile } = member;
@@ -566,19 +651,29 @@ export class ConnectService {
       connectionId,
       connectionStatus: status,
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.getMemberById currentUserId=${currentUserId} targetUserId=${targetUserId}`,
+        "Could not load member profile",
+      );
+    }
   }
 
   async connectWithMember(
     requesterId: string,
     receiverId: string,
   ): Promise<{ status: string; message: string }> {
-    if (requesterId === receiverId) {
-      throw new BadRequestException("You cannot connect with yourself");
-    }
+    try {
+      this.logger.debug(`connectWithMember requesterId=${requesterId} receiverId=${receiverId}`);
+      if (requesterId === receiverId) {
+        throw new HttpException("You cannot connect with yourself", HttpStatus.BAD_REQUEST);
+      }
 
-    const target = await this.data.findMemberById(this.namespace, receiverId);
+      const target = await this.data.findMemberById(this.namespace, receiverId);
     if (!target) {
-      throw new NotFoundException("Target member does not exist");
+      throw new HttpException("Target member does not exist", HttpStatus.NOT_FOUND);
     }
 
     const existing = await this.data.findConnection(
@@ -624,10 +719,20 @@ export class ConnectService {
       status: "PENDING",
       message: "Connection request sent",
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.connectWithMember requesterId=${requesterId} receiverId=${receiverId}`,
+        "Could not send connection request",
+      );
+    }
   }
 
   async getIncomingRequests(userId: string): Promise<IncomingConnectionResDto[]> {
-    const list = await this.data.findIncomingRequests(this.namespace, userId);
+    try {
+      this.logger.debug(`getIncomingRequests userId=${userId}`);
+      const list = await this.data.findIncomingRequests(this.namespace, userId);
     return list.map(({ connection, user, directory, profile }) => {
       const email = directory.collegeEmail || null;
       const handle = email
@@ -648,6 +753,14 @@ export class ConnectService {
         createdAt: connection.createdAt ? new Date(connection.createdAt).toISOString() : new Date().toISOString(),
       };
     });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.getIncomingRequests userId=${userId}`,
+        "Could not load connection requests",
+      );
+    }
   }
 
   async respondToConnectionRequest(
@@ -655,12 +768,19 @@ export class ConnectService {
     connectionId: string,
     action: "ACCEPT" | "DECLINE",
   ): Promise<{ status: string; message: string }> {
-    const conn = await this.data.findConnectionById(this.namespace, connectionId);
+    try {
+      this.logger.debug(
+        `respondToConnectionRequest userId=${userId} connectionId=${connectionId} action=${action}`,
+      );
+      const conn = await this.data.findConnectionById(this.namespace, connectionId);
     if (!conn) {
-      throw new NotFoundException("Connection request not found");
+      throw new HttpException("Connection request not found", HttpStatus.NOT_FOUND);
     }
     if (conn.receiverUserId !== userId) {
-      throw new BadRequestException("You are not the recipient of this connection request");
+      throw new HttpException(
+        "You are not the recipient of this connection request",
+        HttpStatus.BAD_REQUEST,
+      );
     }
 
     const nextStatus = action === "ACCEPT" ? ConnectionStatus.ACCEPTED : ConnectionStatus.REJECTED;
@@ -688,10 +808,20 @@ export class ConnectService {
       status: nextStatus,
       message: action === "ACCEPT" ? "Connection accepted!" : "Connection declined",
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.respondToConnectionRequest userId=${userId} connectionId=${connectionId}`,
+        "Could not respond to connection request",
+      );
+    }
   }
 
   async getMyConnections(userId: string): Promise<ConnectMemberResDto[]> {
-    const list = await this.data.findAcceptedConnections(this.namespace, userId);
+    try {
+      this.logger.debug(`getMyConnections userId=${userId}`);
+      const list = await this.data.findAcceptedConnections(this.namespace, userId);
     return list.map(({ user, directory, profile }) => {
       const email = directory.collegeEmail || null;
       const handle = email
@@ -713,5 +843,13 @@ export class ConnectService {
         connectionStatus: "ACCEPTED",
       };
     });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ConnectService.getMyConnections userId=${userId}`,
+        "Could not load your connections",
+      );
+    }
   }
 }

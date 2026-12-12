@@ -7,31 +7,31 @@ import { MarketplaceStatus } from "../../entity/enums/marketplace-status.enum";
 export class MarketplaceQueryDto {
   @ApiPropertyOptional({ enum: MarketplaceCategory })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "category must be text" })
   category?: string;
 
   @ApiPropertyOptional({ enum: MarketplaceCondition })
   @IsOptional()
-  @IsEnum(MarketplaceCondition)
+  @IsEnum(MarketplaceCondition, { message: "condition must be a valid item condition" })
   condition?: MarketplaceCondition;
 
   @ApiPropertyOptional({ example: "laptop" })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "search must be text" })
   search?: string;
 
   @ApiPropertyOptional({ enum: MarketplaceStatus })
   @IsOptional()
-  @IsEnum(MarketplaceStatus)
+  @IsEnum(MarketplaceStatus, { message: "status must be a valid marketplace status" })
   status?: MarketplaceStatus;
 
   @ApiPropertyOptional({ example: "CAMPUS_ADMIN", description: "Filter by seller role (e.g. CAMPUS_ADMIN)" })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "sellerRole must be text" })
   sellerRole?: string;
 
   @ApiPropertyOptional({ example: "BUY_SELL", enum: ["CAMPUS_STORE", "BUY_SELL"] })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "listingType must be text" })
   listingType?: string;
 }

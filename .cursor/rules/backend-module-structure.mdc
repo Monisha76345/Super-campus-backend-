@@ -1,0 +1,71 @@
+---
+description: Folder layout and file naming inside each backend business module
+globs: src/**/*.ts
+alwaysApply: false
+---
+
+# Module folder structure
+
+## `src/` layout
+
+```
+src/
+  modules/<module>/   # business modules (user, campus, food, connect, ...)
+  core/               # platform: auth, tenant, database, audit, redis, storage, mail, common, models
+  config/             # database, jwt, redis, storage config
+  app.module.ts, main.ts
+```
+
+- New feature with its own tables/endpoints → `src/modules/<module>/`.
+- Wrapper around an external system (cache, object store, SMTP) → `src/core/<adapter>/`.
+- Ask before adding any new top-level domain folder under `src/` outside `modules/` and `core/`.
+
+## Inside a business module
+
+```
+src/modules/<module>/
+  controller/*.controller.ts
+  service/
+    <module>.service.ts              # business logic
+    <module>-data.service.ts         # data access only → Repository
+  repository/*.repository.ts
+  entity/*.model.ts                  # TypeORM entities (*.model.ts naming)
+  dto/request/*.req.dto.ts
+  dto/response/*.res.dto.ts
+  mapper/*.mapper.ts
+  types/                             # when needed — no types inside services
+  constants/                         # when needed — no magic numbers in services
+  enum/                              # when needed — status/type codes
+  helpers/                           # pure helpers when needed
+  <module>.module.ts
+```
+
+- Do not invent extra top-level folders inside a module without need.
+- Shared cross-cutting code → `src/core/common/` (DTOs, filters, decorators).
+- Entity registration: `registerEntities([...])` in `onModuleInit()` for every owned entity.
+
+## Naming
+
+| Artifact | File | Class / export |
+|---|---|---|
+| Entity | `campus-event.model.ts` | `CampusEvent` (or existing class name) |
+| Repository | `connect.repository.ts` | `ConnectRepository` |
+| DataService | `connect-data.service.ts` | `ConnectDataService` |
+| Service | `connect.service.ts` | `ConnectService` |
+| Controller | `connect.controller.ts` | `ConnectController` |
+| Request DTO | `create-event.req.dto.ts` | `CreateEventReqDto` |
+| Response DTO | `campus-event.res.dto.ts` | `CampusEventResDto` |
+| Mapper | `connect.mapper.ts` | mapper functions / class |
+| Types | `types/connect.types.ts` | exported `type`s |
+| Constants | `constants/connect.constants.ts` | exported consts |
+| Enums | `enum/connect.enums.ts` | exported enums / `as const` |
+
+### Functions and methods
+
+- CRUD-ish: `list`, `getById`, `create`, `update`, `remove` (prefer soft delete)
+- Repository: `findAll`, `findById`, …
+- Booleans: `isActive`, `hasPermission`, …
+- No vague names (`doIt`, `handle`, `process`, `data`, `temp`)
+- Routes: kebab-case plural nouns where practical (`@Controller('connect/events')`)
+
+Keep existing class/function names when moving files; only paths change. Update every import in the same change.

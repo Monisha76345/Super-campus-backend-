@@ -14,19 +14,19 @@ import { MarketplaceCondition } from "../../entity/enums/marketplace-condition.e
 
 export class CreateMarketplaceItemReqDto {
   @ApiProperty({ example: "Data structures textbook", maxLength: 255 })
-  @IsNotEmpty()
-  @IsString()
-  @MaxLength(255)
+  @IsNotEmpty({ message: "title is required" })
+  @IsString({ message: "title must be text" })
+  @MaxLength(255, { message: "title must be at most 255 characters" })
   title: string;
 
   @ApiProperty({ example: "3rd semester VTU syllabus, gently used, no torn pages." })
-  @IsNotEmpty()
-  @IsString()
+  @IsNotEmpty({ message: "description is required" })
+  @IsString({ message: "description must be text" })
   description: string;
 
   @ApiProperty({ example: 250 })
-  @IsNumber()
-  @Min(0)
+  @IsNumber({}, { message: "price must be a number" })
+  @Min(0, { message: "price cannot be negative" })
   price: number;
 
   @ApiPropertyOptional({
@@ -34,7 +34,7 @@ export class CreateMarketplaceItemReqDto {
     default: MarketplaceCondition.GOOD,
   })
   @IsOptional()
-  @IsEnum(MarketplaceCondition)
+  @IsEnum(MarketplaceCondition, { message: "condition must be a valid item condition" })
   condition?: MarketplaceCondition;
 
   @ApiPropertyOptional({
@@ -42,7 +42,7 @@ export class CreateMarketplaceItemReqDto {
     default: MarketplaceCategory.UNCATEGORIZED,
   })
   @IsOptional()
-  @IsEnum(MarketplaceCategory)
+  @IsEnum(MarketplaceCategory, { message: "category must be a valid marketplace category" })
   category?: MarketplaceCategory;
 
   @ApiPropertyOptional({
@@ -51,22 +51,22 @@ export class CreateMarketplaceItemReqDto {
     description: "Up to 4 photo URLs",
   })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
+  @IsArray({ message: "images must be an array" })
+  @IsString({ each: true, message: "each image must be a text URL" })
   images?: string[];
 
   @ApiPropertyOptional({ example: "+91 9876543210", description: "Seller contact phone or WhatsApp" })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "contactPhone must be text" })
   contactPhone?: string;
 
   @ApiPropertyOptional({ example: "student@campus.edu", description: "Seller contact email" })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "contactEmail must be text" })
   contactEmail?: string;
 
   @ApiPropertyOptional({ example: "BUY_SELL", enum: ["CAMPUS_STORE", "BUY_SELL"] })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "listingType must be text" })
   listingType?: string;
 }

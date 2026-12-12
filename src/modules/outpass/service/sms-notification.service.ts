@@ -1,14 +1,12 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import * as crypto from "crypto";
-
-export interface SendSmsResult {
-  success: boolean;
-  messageId?: string;
-  provider: "MOBILE_ONE" | "FAST2SMS" | "TWILIO" | "CONSOLE_LOGGER";
-  text: string;
-  recipient: string;
-}
+import { defaultCampusDisplayName } from "src/core/common/constants/tenant.constants";
+import type {
+  SendEntryAlertParams,
+  SendExitAlertParams,
+  SendSmsResult,
+} from "../types/sms.types";
 
 @Injectable()
 export class SmsNotificationService {
@@ -19,18 +17,10 @@ export class SmsNotificationService {
   /**
    * Dispatches automated exit SMS to parent when student scans out at hostel gate.
    */
-  async sendExitAlert(params: {
-    parentPhone: string;
-    studentName: string;
-    usn?: string | null;
-    destination: string;
-    exitTime: Date;
-    expectedReturnTime: Date;
-    campusName?: string;
-  }): Promise<SendSmsResult> {
+  async sendExitAlert(params: SendExitAlertParams): Promise<SendSmsResult> {
     const formattedExit = this.formatTime(params.exitTime);
     const formattedReturn = this.formatTime(params.expectedReturnTime);
-    const campus = params.campusName || "NMIT";
+    const campus = params.campusName || defaultCampusDisplayName();
 
     const text =
       `Dear Parent, your ward ${params.studentName}${params.usn ? ` (${params.usn})` : ""} ` +
@@ -43,16 +33,9 @@ export class SmsNotificationService {
   /**
    * Dispatches automated entry SMS to parent when student scans back into hostel.
    */
-  async sendEntryAlert(params: {
-    parentPhone: string;
-    studentName: string;
-    usn?: string | null;
-    entryTime: Date;
-    isOverdue: boolean;
-    campusName?: string;
-  }): Promise<SendSmsResult> {
+  async sendEntryAlert(params: SendEntryAlertParams): Promise<SendSmsResult> {
     const formattedEntry = this.formatTime(params.entryTime);
-    const campus = params.campusName || "NMIT";
+    const campus = params.campusName || defaultCampusDisplayName();
 
     const text = params.isOverdue
       ? `ALERT: Your ward ${params.studentName}${params.usn ? ` (${params.usn})` : ""} ` +

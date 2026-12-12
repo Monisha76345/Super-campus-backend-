@@ -1,0 +1,45 @@
+---
+description: DataService, repositories, transactions, soft delete, and campus EntityManager
+globs: src/**/repository/*.ts,src/**/entity/*.ts,src/**/service/*.ts,src/**/*.module.ts,src/core/database/**/*.ts
+alwaysApply: false
+---
+
+# Data access
+
+## DataService (required)
+
+- Service never talks to Repository directly.
+- DataService gets `EntityManager` via `DbClientService.getEntityManager(namespace)` and constructs **same-module** repositories.
+- Service resolves `namespace` from `TenantContextService` and passes it into DataService methods.
+- DataService: no business rules, no HTTP exceptions, no other modules.
+
+## Repositories
+
+- One repository class per concern in the owning module's `repository/` folder.
+- Accept `EntityManager` in the constructor (campus-scoped).
+- Queries only. Put non-trivial query builders/joins/aggregates in named methods.
+- Never export repositories from the Nest module for other modules to inject.
+
+## Transactions
+
+- Start in the **Service** layer with `@Transactional()` (campus-aware).
+- Repository calls inside that method share the same manager.
+- Cross-module work inside a transaction goes through the other module's **Service**, not its repository.
+
+## Soft delete & audit
+
+- Prefer soft delete: set `deletedAt` (via TypeORM soft remove) and `deletedBy` / `updatedBy` from `getAuditContext()` when columns exist.
+- GET/list must not return soft-deleted rows.
+- Hard delete only when the table has no soft-delete columns, or an explicit documented exception.
+- Do not invent `deletedAt` / `deletedBy` on entities whose tables lack those columns — ask + migration first.
+
+## Entities / base models
+
+- Use the correct base from `src/core/models/` (`Base`, `BaseLegacy`, `BaseCamelCaseLegacy`) matching real columns.
+- Do not redeclare audit columns the base already provides.
+- Schema changes need a tracked SQL migration under `scripts/migrations/` and user approval — see `database-changes-and-migrations.mdc`.
+
+## Async ordering
+
+- Prefer sequential `await` for DB work whose order/failure matters. Avoid `Promise.all` over DB writes.
+- Never put a DB call inside a loop — see `backend-no-queries-in-loops.mdc`. Use batch `save`, `In([...])`, or a single update.

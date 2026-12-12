@@ -1,0 +1,49 @@
+---
+description: Backend layering, module boundaries, and DataService ownership for the NestJS API
+alwaysApply: true
+---
+
+# Backend architecture
+
+NestJS + TypeScript + TypeORM (MySQL), Redis, MinIO, JWT, Swagger.
+**One MySQL database per campus.** Tenant comes from JWT / `X-Tenant-Id` via `TenantContextService`.
+
+Canonical spec: `prompt/prompt.txt`. Also: `docs/PROJECT_GUIDE.md`, `docs/ARCHITECTURE_AND_CODE_STRUCTURE.md`.
+If any rule conflicts with `prompt/prompt.txt`, the prompt wins.
+
+## Layers (keep DataService)
+
+```
+Controller → Service → DataService → Repository → Database
+```
+
+| Layer | Allowed | Never |
+|---|---|---|
+| Controller | Inject **own module** Service. DTOs, Swagger, `ApiResponseDto`. | Repository, DataService, other modules' services, business logic |
+| Service | Business rules, orchestration, `@Transactional()`, mappers, Logger. Inject **own** DataService + **other modules' Services**. Read `tenantContext.getTenantId()` and pass namespace to DataService. | Repository, another module's DataService/Repository, querying other modules' tables |
+| DataService | Campus `EntityManager` via `DbClientService.getEntityManager(namespace)`; instantiate **same-module** Repository. Data access only. | Business rules, HTTP exceptions, other modules |
+| Repository | TypeORM queries/saves. Accepts `EntityManager` in constructor. | Business rules, other repositories/services |
+| Mapper | Pure functions entity ↔ DTO | DB or service calls |
+
+## Module boundaries
+
+- Each entity is owned by **exactly one** module (`registerEntities` in that module's `onModuleInit`).
+- Need another module's data? Call **that module's Service**. Modules export Services only — never repositories or data services.
+- Circular imports: `forwardRef` on the module and `@Inject(forwardRef(() => XService))` when required.
+- A module never re-exports another module; importers import the owner directly.
+
+```ts
+// BAD — food reading user table
+@InjectRepository(User) private readonly users: Repository<User>
+
+// GOOD
+private readonly userService: UserService
+```
+
+## Platform code
+
+`src/core/` (auth, tenant, database, audit, redis, storage, mail, common, models) and `src/config/`.
+Business modules live under `src/modules/`.
+Core/infra never imports from `src/modules/`.
+
+See also: `backend-module-structure.mdc`, `backend-data-access.mdc`, `backend-errors.mdc`, `backend-api-conventions.mdc`.

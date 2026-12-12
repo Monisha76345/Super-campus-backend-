@@ -1,14 +1,5 @@
 import { randomUUID } from "crypto";
-import {
-  BadRequestException,
-  ConflictException,
-  HttpException,
-  Injectable,
-  Logger,
-  NotFoundException,
-  ServiceUnavailableException,
-  UnauthorizedException,
-} from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { hashPassword, verifyPassword } from "src/core/auth/utils/password.util";
 import { PaginationMetaDto } from "src/core/common/dto/pagination-meta.dto";
@@ -35,19 +26,10 @@ import { collegeEmailDomain, isCollegeEmail, normalizeMobile } from "./college-e
 import { DirectoryCsvRow, parseDirectoryCsv } from "./directory-csv";
 import { parseDirectoryExcel } from "./directory-excel";
 import { UserDataService } from "./user-data.service";
-
-export const GLOBAL_NAMESPACE = "global";
-
-export type LoginLookup =
-  | { kind: "ok"; account: SessionAccount }
-  | { kind: "missing" }
-  | { kind: "invalid" }
-  | { kind: "pending" }
-  | { kind: "awaiting-approval" }
-  | { kind: "needs-mobile" }
-  | { kind: "needs-otp" }
-  | { kind: "use-usn" }
-  | { kind: "disabled" };
+import { requiredDefaultTenantId } from "src/core/common/constants/tenant.constants";
+import { rethrowServiceError } from "src/core/common/http/service-error";
+import { GLOBAL_NAMESPACE } from "../constants/user.constants";
+import type { LoginLookup, PasswordResetToken, ThemePreference } from "../types/user.types";
 
 @Injectable()
 export class UserService {
@@ -62,6 +44,8 @@ export class UserService {
   ) {}
 
   async importDirectory(actorId: string, fileName: string, contents: Buffer): Promise<ImportBatchResDto> {
+    try {
+
     const namespace = this.tenantContext.getTenantId();
     const domain = collegeEmailDomain(this.config, namespace);
     const lowerName = (fileName || "").toLowerCase();
@@ -127,28 +111,38 @@ export class UserService {
       `Directory import ${batch.id} on ${namespace}: created=${created} updated=${updated} skipped=${skipped} errors=${errors.length}`,
     );
     return UserMapper.toImportBatch(batch, errors.slice(0, 100));
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.importDirectory`, "Could not import the directory");
+    }
+}
 
   async setHostelite(actorId: string, usn: string, isHostelite: boolean): Promise<DirectoryResDto> {
+    try {
+
     const namespace = this.tenantContext.getTenantId();
     const directory = await this.requireDirectory(namespace, usn);
     if (directory.role !== DirectoryRole.STUDENT) {
-      throw new BadRequestException("Hostelite applies only to students");
+      throw new HttpException("Hostelite applies only to students", HttpStatus.BAD_REQUEST);
     }
     if (directory.status === DirectoryStatus.DISABLED) {
-      throw new BadRequestException("This account is disabled");
+      throw new HttpException("This account is disabled", HttpStatus.BAD_REQUEST);
     }
     directory.isHostelite = isHostelite;
     directory.updatedBy = actorId;
     const saved = await this.data.saveDirectory(namespace, directory);
     return UserMapper.toDirectory(saved);
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.setHostelite`, "Could not update hostelite status");
+    }
+}
 
   async convertToAlumni(actorId: string, usn: string): Promise<DirectoryResDto> {
+    try {
+
     const namespace = this.tenantContext.getTenantId();
     const directory = await this.requireDirectory(namespace, usn);
     if (directory.role !== DirectoryRole.STUDENT) {
-      throw new BadRequestException("Only a student record can be converted to alumni");
+      throw new HttpException("Only a student record can be converted to alumni", HttpStatus.BAD_REQUEST);
     }
     directory.role = DirectoryRole.ALUMNI;
     directory.isHostelite = false;
@@ -159,44 +153,54 @@ export class UserService {
     await this.disableCollegeLogin(namespace, saved, actorId);
     this.logger.log(`Converted ${saved.usn} to alumni on ${namespace}`);
     return UserMapper.toDirectory(saved);
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.convertToAlumni`, "Could not convert the student to alumni");
+    }
+}
 
   private resolveNamespace(): string {
     try {
       const ns = this.tenantContext.getTenantId();
       if (!ns || ns === "all") {
-        return process.env.DEFAULT_TENANT_ID || "nmit";
+        return requiredDefaultTenantId();
       }
       return ns;
     } catch {
-      return process.env.DEFAULT_TENANT_ID || "nmit";
+      return requiredDefaultTenantId();
     }
   }
 
   async listPendingAlumni(page = 1, limit = 20): Promise<PendingAlumniPageResDto> {
+    try {
+
     const namespace = this.resolveNamespace();
     const [rows, total] = await this.data.findPendingAlumni(namespace, page, limit);
     return {
       data: rows.map((row) => UserMapper.toDirectory(row)),
       meta: PaginationMetaDto.from(total, page, limit, rows.length),
     };
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.listPendingAlumni`, "Could not list pending alumni");
+    }
+}
 
   async claimAlumni(tenantId: string, usn: string, mobile: string): Promise<DirectoryResDto> {
-    const targetTenant = !tenantId || tenantId === "all" ? (process.env.DEFAULT_TENANT_ID || "nmit") : tenantId;
+    try {
+
+    const targetTenant = !tenantId || tenantId === "all" ? requiredDefaultTenantId() : tenantId;
     const directory = await this.requireDirectory(targetTenant, usn);
     if (directory.role !== DirectoryRole.ALUMNI) {
-      throw new BadRequestException("This USN is not an alumni record. Contact the campus admin");
+      throw new HttpException("This USN is not an alumni record. Contact the campus admin", HttpStatus.BAD_REQUEST);
     }
     if (directory.status === DirectoryStatus.DISABLED) {
-      throw new BadRequestException("This account is disabled");
+      throw new HttpException("This account is disabled", HttpStatus.BAD_REQUEST);
     }
     const normalized = normalizeMobile(mobile);
     if (!normalized) {
-      throw new BadRequestException("Enter a valid mobile number");
+      throw new HttpException("Enter a valid mobile number", HttpStatus.BAD_REQUEST);
     }
     if (directory.status === DirectoryStatus.ACTIVE && directory.mobile === normalized) {
-      throw new BadRequestException("This alumni account is already approved. Sign in with your USN");
+      throw new HttpException("This alumni account is already approved. Sign in with your USN", HttpStatus.BAD_REQUEST);
     }
     directory.mobile = normalized;
     directory.status = DirectoryStatus.PENDING;
@@ -204,16 +208,21 @@ export class UserService {
     const saved = await this.data.saveDirectory(targetTenant, directory);
     this.logger.log(`Alumni claim saved for ${saved.usn} on ${targetTenant}`);
     return UserMapper.toDirectory(saved);
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.claimAlumni`, "Could not submit the alumni claim");
+    }
+}
 
   async approveAlumni(actorId: string, usn: string): Promise<DirectoryResDto> {
+    try {
+
     const namespace = this.resolveNamespace();
     const directory = await this.requireDirectory(namespace, usn);
     if (directory.role !== DirectoryRole.ALUMNI) {
-      throw new BadRequestException("This USN is not an alumni record");
+      throw new HttpException("This USN is not an alumni record", HttpStatus.BAD_REQUEST);
     }
     if (!directory.mobile) {
-      throw new BadRequestException("This alumni record has no mobile number yet");
+      throw new HttpException("This alumni record has no mobile number yet", HttpStatus.BAD_REQUEST);
     }
     directory.status = DirectoryStatus.ACTIVE;
     directory.updatedBy = actorId;
@@ -221,13 +230,18 @@ export class UserService {
     await this.upsertGlobalLogin(namespace, saved.id, saved.usn);
     this.logger.log(`Approved alumni ${saved.usn} on ${namespace}`);
     return UserMapper.toDirectory(saved);
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.approveAlumni`, "Could not approve the alumni");
+    }
+}
 
   async rejectAlumni(actorId: string, usn: string): Promise<DirectoryResDto> {
+    try {
+
     const namespace = this.resolveNamespace();
     const directory = await this.requireDirectory(namespace, usn);
     if (directory.role !== DirectoryRole.ALUMNI) {
-      throw new BadRequestException("This USN is not an alumni record");
+      throw new HttpException("This USN is not an alumni record", HttpStatus.BAD_REQUEST);
     }
     directory.mobile = null;
     directory.status = DirectoryStatus.PENDING;
@@ -235,42 +249,52 @@ export class UserService {
     const saved = await this.data.saveDirectory(namespace, directory);
     await this.removeGlobalLogin(namespace, saved.id);
     return UserMapper.toDirectory(saved);
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.rejectAlumni`, "Could not reject the alumni claim");
+    }
+}
 
   async requestActivation(email: string): Promise<OtpSentResDto> {
+    try {
+
     const loginId = email.trim().toLowerCase();
     const located = await this.locate(loginId);
     if (!located) {
-      throw new NotFoundException("This college email is not on the campus list");
+      throw new HttpException("This college email is not on the campus list", HttpStatus.NOT_FOUND);
     }
     const { directory } = located;
     if (directory.status === DirectoryStatus.DISABLED) {
-      throw new BadRequestException("This account is disabled");
+      throw new HttpException("This account is disabled", HttpStatus.BAD_REQUEST);
     }
     if (directory.role === DirectoryRole.ALUMNI && directory.status === DirectoryStatus.GRADUATED) {
-      throw new BadRequestException("Verify alumni access with your USN and personal email");
+      throw new HttpException("Verify alumni access with your USN and personal email", HttpStatus.BAD_REQUEST);
     }
     if (directory.userId && directory.status === DirectoryStatus.ACTIVE) {
-      throw new BadRequestException("This account is already active. Sign in with your password");
+      throw new HttpException("This account is already active. Sign in with your password", HttpStatus.BAD_REQUEST);
     }
     if (directory.status !== DirectoryStatus.PENDING) {
-      throw new BadRequestException("This account cannot be activated");
+      throw new HttpException("This account cannot be activated", HttpStatus.BAD_REQUEST);
     }
     const code = await this.otp.issue(`activate:${loginId}`);
     const targetEmail = directory.collegeEmail || directory.personalEmail || loginId;
     const debugOtp = await this.deliver(targetEmail, code);
     return { destination: targetEmail, debugOtp };
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.requestActivation`, "Could not send the activation code");
+    }
+}
 
   async verifyActivation(email: string, otp: string): Promise<ActivationTokenResDto> {
+    try {
+
     const loginId = email.trim().toLowerCase();
     const located = await this.locate(loginId);
     if (!located || located.directory.status !== DirectoryStatus.PENDING) {
-      throw new UnauthorizedException("Invalid or expired code");
+      throw new HttpException("Invalid or expired code", HttpStatus.UNAUTHORIZED);
     }
     const valid = await this.otp.check(`activate:${loginId}`, otp.trim());
     if (!valid) {
-      throw new UnauthorizedException("Invalid or expired code");
+      throw new HttpException("Invalid or expired code", HttpStatus.UNAUTHORIZED);
     }
     const activationToken = await this.otp.saveActivation({
       tenantId: located.tenantId,
@@ -278,20 +302,25 @@ export class UserService {
       email: loginId,
     });
     return { activationToken };
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.verifyActivation`, "Could not verify the activation code");
+    }
+}
 
   async completeActivation(activationToken: string, password: string): Promise<SessionAccount> {
+    try {
+
     const claim = await this.otp.takeActivation(activationToken.trim());
     if (!claim) {
-      throw new UnauthorizedException("This activation link has expired");
+      throw new HttpException("This activation link has expired", HttpStatus.UNAUTHORIZED);
     }
     const account = await this.data.transaction(claim.tenantId, async (repo) => {
       const directory = await repo.findDirectoryById(claim.directoryId);
       if (!directory || directory.collegeEmail !== claim.email || directory.status !== DirectoryStatus.PENDING) {
-        throw new UnauthorizedException("This activation link has expired");
+        throw new HttpException("This activation link has expired", HttpStatus.UNAUTHORIZED);
       }
       if (directory.userId) {
-        throw new BadRequestException("This account is already active. Sign in with your password");
+        throw new HttpException("This account is already active. Sign in with your password", HttpStatus.BAD_REQUEST);
       }
       const user = new UserAccount();
       user.id = randomUUID();
@@ -311,35 +340,45 @@ export class UserService {
     });
     this.logger.log(`Activated ${account.email} on ${claim.tenantId}`);
     return account;
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.completeActivation`, "Could not activate your account");
+    }
+}
 
   async requestPasswordReset(email: string): Promise<OtpSentResDto> {
+    try {
+
     const loginId = email.trim().toLowerCase();
     const located = await this.locate(loginId);
     if (!located) {
-      throw new NotFoundException("This college email is not registered on the campus list");
+      throw new HttpException("This college email is not registered on the campus list", HttpStatus.NOT_FOUND);
     }
     const { directory } = located;
     if (directory.status === DirectoryStatus.DISABLED) {
-      throw new BadRequestException("This account is disabled. Contact your campus administrator");
+      throw new HttpException("This account is disabled. Contact your campus administrator", HttpStatus.BAD_REQUEST);
     }
     if (!directory.userId || directory.status === DirectoryStatus.PENDING) {
-      throw new BadRequestException("This account has not been activated yet. Please activate your account first");
+      throw new HttpException("This account has not been activated yet. Please activate your account first", HttpStatus.BAD_REQUEST);
     }
     const code = await this.otp.issue(`forgot:${loginId}`);
     const debugOtp = await this.deliver(loginId, code);
     return { destination: loginId, debugOtp };
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.requestPasswordReset`, "Could not send the password reset code");
+    }
+}
 
-  async verifyPasswordReset(email: string, otp: string): Promise<{ resetToken: string }> {
+  async verifyPasswordReset(email: string, otp: string): Promise<PasswordResetToken> {
+    try {
+
     const loginId = email.trim().toLowerCase();
     const located = await this.locate(loginId);
     if (!located || !located.directory.userId) {
-      throw new UnauthorizedException("Invalid or expired code");
+      throw new HttpException("Invalid or expired code", HttpStatus.UNAUTHORIZED);
     }
     const valid = await this.otp.check(`forgot:${loginId}`, otp.trim());
     if (!valid) {
-      throw new UnauthorizedException("Invalid or expired code");
+      throw new HttpException("Invalid or expired code", HttpStatus.UNAUTHORIZED);
     }
     const resetToken = await this.otp.savePasswordReset({
       tenantId: located.tenantId,
@@ -348,21 +387,26 @@ export class UserService {
       email: loginId,
     });
     return { resetToken };
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.verifyPasswordReset`, "Could not verify the reset code");
+    }
+}
 
   async completePasswordReset(resetToken: string, password: string): Promise<SessionAccount> {
+    try {
+
     const claim = await this.otp.takePasswordReset(resetToken.trim());
     if (!claim) {
-      throw new UnauthorizedException("This password reset link has expired");
+      throw new HttpException("This password reset link has expired", HttpStatus.UNAUTHORIZED);
     }
     const account = await this.data.transaction(claim.tenantId, async (repo) => {
       const directory = await repo.findDirectoryById(claim.directoryId);
       if (!directory || directory.collegeEmail !== claim.email) {
-        throw new UnauthorizedException("This password reset link has expired");
+        throw new HttpException("This password reset link has expired", HttpStatus.UNAUTHORIZED);
       }
       const user = await repo.findUserById(claim.userId);
       if (!user) {
-        throw new UnauthorizedException("User account not found");
+        throw new HttpException("User account not found", HttpStatus.UNAUTHORIZED);
       }
       user.passwordHash = await hashPassword(password);
       user.changePasswordRequired = false;
@@ -373,14 +417,22 @@ export class UserService {
     });
     this.logger.log(`Password reset completed for ${account.email} on ${claim.tenantId}`);
     return account;
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.completePasswordReset`, "Could not reset your password");
+    }
+}
 
   async requestAlumniOtp(tenantId: string, usn: string, mobile: string): Promise<OtpSentResDto> {
+    try {
+
     const directory = await this.requireApprovedAlumni(tenantId, usn, mobile);
     const code = await this.otp.issue(`alumni:${tenantId}:${directory.usn}`);
     const debugOtp = this.debugCode(code);
     return { destination: directory.mobile ?? mobile, debugOtp };
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.requestAlumniOtp`, "Could not send the alumni verification code");
+    }
+}
 
   async completeAlumni(
     tenantId: string,
@@ -389,16 +441,18 @@ export class UserService {
     otp: string,
     password: string,
   ): Promise<SessionAccount> {
+    try {
+
     const directory = await this.requireApprovedAlumni(tenantId, usn, mobile);
     const valid = await this.otp.check(`alumni:${tenantId}:${directory.usn}`, otp.trim());
     if (!valid) {
-      throw new UnauthorizedException("Invalid or expired code");
+      throw new HttpException("Invalid or expired code", HttpStatus.UNAUTHORIZED);
     }
     await this.assertLoginAvailable(tenantId, directory.id, directory.usn);
     const account = await this.data.transaction(tenantId, async (repo) => {
       const current = await repo.findDirectoryById(directory.id);
       if (!current || current.role !== DirectoryRole.ALUMNI || current.status !== DirectoryStatus.ACTIVE) {
-        throw new BadRequestException("This alumni account is not approved yet");
+        throw new HttpException("This alumni account is not approved yet", HttpStatus.BAD_REQUEST);
       }
       let user = await repo.findUserByDirectoryId(current.id);
       if (!user) {
@@ -422,7 +476,10 @@ export class UserService {
     await this.upsertGlobalLogin(tenantId, directory.id, directory.usn);
     this.logger.log(`Alumni login ready for ${directory.usn} on ${tenantId}`);
     return account;
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.completeAlumni`, "Could not complete alumni sign-in");
+    }
+}
 
   async authenticate(email: string, password: string): Promise<LoginLookup> {
     const trimmed = email.trim();
@@ -466,23 +523,28 @@ export class UserService {
   }
 
   async changePassword(userId: string, password: string): Promise<void> {
+    try {
+
     const tenantId = this.tenantContext.getTenantId();
     const user = await this.data.findUserById(tenantId, userId);
     if (!user) {
-      throw new NotFoundException("Account not found");
+      throw new HttpException("Account not found", HttpStatus.NOT_FOUND);
     }
     user.passwordHash = await hashPassword(password);
     user.changePasswordRequired = false;
     user.updatedBy = userId;
     await this.data.saveUser(tenantId, user);
     this.logger.log(`Password changed for user ${userId} on ${tenantId}`);
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.changePassword`, "Could not change your password");
+    }
+}
 
   private async applyRow(namespace: string, actorId: string, row: DirectoryCsvRow): Promise<"created" | "updated" | "skipped"> {
     const outcome = await this.data.transaction(namespace, async (repo) => {
       const byEmail = await repo.findDirectoryByCollegeEmail(row.collegeEmail);
       if (byEmail && byEmail.usn !== row.usn) {
-        throw new ConflictException("College email belongs to a different USN");
+        throw new HttpException("College email belongs to a different USN", HttpStatus.CONFLICT);
       }
       const existing = await repo.findDirectoryByUsn(row.usn);
       if (!existing) {
@@ -495,7 +557,7 @@ export class UserService {
         return { kind: "created" as const, directory: created, loginId: created.collegeEmail, clearLogin: false };
       }
       if (existing.role === DirectoryRole.ALUMNI && existing.status === DirectoryStatus.ACTIVE && row.role !== DirectoryRole.ALUMNI) {
-        throw new ConflictException("This USN is already an active alumni account");
+        throw new HttpException("This USN is already an active alumni account", HttpStatus.CONFLICT);
       }
       const becomingAlumni = existing.role !== DirectoryRole.ALUMNI && row.role === DirectoryRole.ALUMNI;
       if (!row.password && !becomingAlumni && this.sameDirectory(existing, row)) {
@@ -599,7 +661,7 @@ export class UserService {
   private async assertLoginAvailable(tenantId: string, directoryId: string, loginId: string): Promise<void> {
     const existing = await this.data.findGlobalByLoginId(GLOBAL_NAMESPACE, loginId);
     if (existing && (existing.tenantId !== tenantId || existing.directoryId !== directoryId)) {
-      throw new ConflictException("This email is already registered to another campus");
+      throw new HttpException("This email is already registered to another campus", HttpStatus.CONFLICT);
     }
   }
 
@@ -609,7 +671,7 @@ export class UserService {
       const byDirectory = await repo.findGlobalByDirectory(tenantId, directoryId);
       const byLogin = await repo.findGlobalByLoginId(loginId);
       if (byLogin && (byLogin.tenantId !== tenantId || byLogin.directoryId !== directoryId)) {
-        throw new ConflictException("This email is already registered to another campus");
+        throw new HttpException("This email is already registered to another campus", HttpStatus.CONFLICT);
       }
       if (byDirectory) {
         if (byDirectory.loginId !== loginId) {
@@ -635,7 +697,7 @@ export class UserService {
         return { tenantId: globalLogin.tenantId, directory };
       }
     }
-    const defaultTenant = this.config.get<string>("DEFAULT_TENANT_ID") || "nmit";
+    const defaultTenant = this.config.get<string>("DEFAULT_TENANT_ID")?.trim() || requiredDefaultTenantId();
     const fallbackDir = await this.data.findDirectoryByCollegeEmail(defaultTenant, loginId);
     if (fallbackDir) {
       return { tenantId: defaultTenant, directory: fallbackDir };
@@ -650,7 +712,7 @@ export class UserService {
   private async requireDirectory(namespace: string, usn: string): Promise<CampusDirectory> {
     const directory = await this.data.findDirectoryByUsn(namespace, usn.trim().toUpperCase());
     if (!directory) {
-      throw new NotFoundException("This USN is not on the campus list");
+      throw new HttpException("This USN is not on the campus list", HttpStatus.NOT_FOUND);
     }
     return directory;
   }
@@ -679,7 +741,7 @@ export class UserService {
     actorId: string,
   ): Promise<void> {
     if (password.length < 6) {
-      throw new BadRequestException("College password is required");
+      throw new HttpException("College password is required", HttpStatus.BAD_REQUEST);
     }
     let user = directory.id ? await repo.findUserByDirectoryId(directory.id) : null;
     if (!user) {
@@ -724,26 +786,24 @@ export class UserService {
   private async requireApprovedAlumni(tenantId: string, usn: string, mobile: string): Promise<CampusDirectory> {
     const directory = await this.requireDirectory(tenantId, usn);
     if (directory.role !== DirectoryRole.ALUMNI) {
-      throw new BadRequestException("This USN is not an alumni record. Contact the campus admin");
+      throw new HttpException("This USN is not an alumni record. Contact the campus admin", HttpStatus.BAD_REQUEST);
     }
     if (directory.status === DirectoryStatus.PENDING || directory.status === DirectoryStatus.GRADUATED) {
-      throw new BadRequestException(
-        directory.mobile ? "Waiting for admin approval" : "Submit your mobile number for admin verification",
-      );
+      throw new HttpException(directory.mobile ? "Waiting for admin approval" : "Submit your mobile number for admin verification", HttpStatus.BAD_REQUEST);
     }
     if (directory.status !== DirectoryStatus.ACTIVE) {
-      throw new BadRequestException("This account is disabled");
+      throw new HttpException("This account is disabled", HttpStatus.BAD_REQUEST);
     }
     const normalized = normalizeMobile(mobile);
     if (!normalized || directory.mobile !== normalized) {
-      throw new BadRequestException("This mobile number does not match the approved number");
+      throw new HttpException("This mobile number does not match the approved number", HttpStatus.BAD_REQUEST);
     }
     return directory;
   }
 
   private debugCode(otp: string): string | undefined {
     if (this.config.get<string>("NODE_ENV") === "production") {
-      throw new ServiceUnavailableException("SMS is not configured");
+      throw new HttpException("SMS is not configured", HttpStatus.SERVICE_UNAVAILABLE);
     }
     return otp;
   }
@@ -756,14 +816,14 @@ export class UserService {
       const message = error instanceof Error ? error.message : "unknown error";
       this.logger.error(`OTP delivery failed for ${to}: ${message}`);
       if (this.config.get<string>("NODE_ENV") === "production") {
-        throw new ServiceUnavailableException("The verification email could not be sent");
+        throw new HttpException("The verification email could not be sent", HttpStatus.SERVICE_UNAVAILABLE);
       }
     }
     if (delivered) {
       return undefined;
     }
     if (this.config.get<string>("NODE_ENV") === "production") {
-      throw new ServiceUnavailableException("Email is not configured");
+      throw new HttpException("Email is not configured", HttpStatus.SERVICE_UNAVAILABLE);
     }
     return otp;
   }
@@ -776,7 +836,7 @@ export class UserService {
     const namespace = this.tenantContext.getTenantId();
     const user = await this.data.findUserById(namespace, userId);
     if (!user) {
-      throw new NotFoundException("User account not found");
+      throw new HttpException("User account not found", HttpStatus.NOT_FOUND);
     }
     const directory = await this.data.findDirectoryById(namespace, user.directoryId);
     const profile = await this.data.findProfileByUserId(namespace, userId);
@@ -816,9 +876,7 @@ export class UserService {
     if (localUserId && userId === localUserId) {
       const phone = toE164(fallbackPhone);
       if (!phone) {
-        throw new BadRequestException(
-          "Set CHANGEPAY_DEFAULT_CUSTOMER_PHONE for local food ordering",
-        );
+        throw new HttpException("Set CHANGEPAY_DEFAULT_CUSTOMER_PHONE for local food ordering", HttpStatus.BAD_REQUEST);
       }
       return { phone, profileName: localName || "Student" };
     }
@@ -830,11 +888,11 @@ export class UserService {
       if (phone) {
         return { phone, profileName: localName || "Student" };
       }
-      throw new NotFoundException("User account not found");
+      throw new HttpException("User account not found", HttpStatus.NOT_FOUND);
     }
     const directory = await this.data.findDirectoryById(namespace, user.directoryId);
     if (!directory) {
-      throw new NotFoundException("Campus directory entry not found");
+      throw new HttpException("Campus directory entry not found", HttpStatus.NOT_FOUND);
     }
 
     const profile = await this.data.findProfileByUserId(namespace, userId);
@@ -848,22 +906,22 @@ export class UserService {
       if (phone) {
         return { phone, profileName };
       }
-      throw new BadRequestException("Campus mobile number is invalid for food ordering");
+      throw new HttpException("Campus mobile number is invalid for food ordering", HttpStatus.BAD_REQUEST);
     }
 
     const fallback = toE164(fallbackPhone);
     if (fallback) {
       return { phone: fallback, profileName };
     }
-    throw new BadRequestException(
-      "Add a mobile number to your campus profile before ordering food",
-    );
+    throw new HttpException("Add a mobile number to your campus profile before ordering food", HttpStatus.BAD_REQUEST);
   }
 
-  async updateTheme(userId: string, theme: string): Promise<{ theme: string }> {
+  async updateTheme(userId: string, theme: string): Promise<ThemePreference> {
+    try {
+
     const valid = ["dark", "light", "system"];
     if (!valid.includes(theme)) {
-      throw new BadRequestException("Invalid theme option. Allowed values: dark, light, system");
+      throw new HttpException("Invalid theme option. Allowed values: dark, light, system", HttpStatus.BAD_REQUEST);
     }
     const namespace = this.tenantContext.getTenantId();
     const user = await this.data.findUserById(namespace, userId);
@@ -874,7 +932,10 @@ export class UserService {
     user.theme = theme;
     await this.data.saveUser(namespace, user);
     return { theme };
-  }
+      } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.updateTheme`, "Could not update your theme");
+    }
+}
 
   async findUserIdsByRoles(namespace: string, roles: DirectoryRole[]): Promise<string[]> {
     return this.data.findUserIdsByRoles(namespace, roles);

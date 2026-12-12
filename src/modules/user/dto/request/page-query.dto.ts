@@ -6,15 +6,15 @@ export class PageQueryDto {
   @ApiPropertyOptional({ default: 1, minimum: 1 })
   @IsOptional()
   @Type(() => Number)
-  @IsInt()
-  @Min(1)
+  @IsInt({ message: "page must be a whole number" })
+  @Min(1, { message: "page must be at least 1" })
   page?: number = 1;
 
   @ApiPropertyOptional({ default: 20, minimum: 1, maximum: 100 })
   @IsOptional()
   @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(100)
+  @IsInt({ message: "limit must be a whole number" })
+  @Min(1, { message: "limit must be at least 1" })
+  @Max(100, { message: "limit must be at most 100" })
   limit?: number = 20;
 }

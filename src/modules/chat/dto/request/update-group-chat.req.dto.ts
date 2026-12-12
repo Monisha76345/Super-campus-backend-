@@ -4,13 +4,13 @@ import { IsArray, IsOptional, IsString, MaxLength } from "class-validator";
 export class UpdateGroupChatReqDto {
   @ApiProperty({ description: "New group name", required: false, example: "Updated Study Group" })
   @IsOptional()
-  @IsString()
-  @MaxLength(100)
+  @IsString({ message: "name must be text" })
+  @MaxLength(100, { message: "name must be at most 100 characters" })
   name?: string;
 
   @ApiProperty({ description: "Group profile photo URL or key", required: false })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "photoKey must be text" })
   photoKey?: string;
 
   @ApiProperty({
@@ -19,12 +19,12 @@ export class UpdateGroupChatReqDto {
     example: ["22222222-2222-4222-8222-222222222222"],
   })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
+  @IsArray({ message: "addMemberUserIds must be an array" })
+  @IsString({ each: true, message: "each addMemberUserIds entry must be text" })
   addMemberUserIds?: string[];
 
   @ApiProperty({ description: "User ID to remove from group", required: false })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "removeUserId must be text" })
   removeUserId?: string;
 }

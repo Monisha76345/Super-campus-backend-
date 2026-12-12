@@ -1,4 +1,5 @@
-import { Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { randomUUID } from "crypto";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { DirectoryRole } from "src/modules/user/entity/enums/directory-role.enum";
@@ -16,18 +17,9 @@ import { NotificationType } from "../entity/enums/notification-type.enum";
 import { AppNotification } from "../entity/notification.model";
 import { NotificationPreference } from "../entity/notification-preference.model";
 import { NotificationMapper } from "../mapper/notification.mapper";
+import type { CreateNotificationInput } from "../types/notification.types";
 import { ExpoPushService } from "./expo-push.service";
 import { NotificationDataService } from "./notification-data.service";
-
-export interface CreateNotificationInput {
-  userIds: string[];
-  category: NotificationCategory;
-  type: NotificationType;
-  title: string;
-  body: string;
-  data?: Record<string, unknown>;
-  actorId?: string | null;
-}
 
 @Injectable()
 export class NotificationService {
@@ -117,97 +109,179 @@ export class NotificationService {
   }
 
   async listInbox(userId: string, limit = 50, offset = 0): Promise<NotificationResDto[]> {
-    const rows = await this.data.findByUserId(this.namespace, userId, limit, offset);
-    return rows.map(NotificationMapper.toResponse);
+    try {
+      this.logger.debug(`listInbox userId=${userId} limit=${limit} offset=${offset}`);
+      const rows = await this.data.findByUserId(this.namespace, userId, limit, offset);
+      return rows.map(NotificationMapper.toResponse);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.listInbox userId=${userId}`,
+        "Could not load your notifications",
+      );
+    }
   }
 
   async unreadCount(userId: string): Promise<UnreadCountResDto> {
-    const count = await this.data.countUnread(this.namespace, userId);
-    return { count };
+    try {
+      this.logger.debug(`unreadCount userId=${userId}`);
+      const count = await this.data.countUnread(this.namespace, userId);
+      return { count };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.unreadCount userId=${userId}`,
+        "Could not load your unread notification count",
+      );
+    }
   }
 
   async markRead(userId: string, id: string): Promise<NotificationResDto> {
-    const row = await this.data.markRead(this.namespace, id, userId);
-    if (!row) throw new NotFoundException("Notification not found");
-    return NotificationMapper.toResponse(row);
+    try {
+      this.logger.debug(`markRead userId=${userId} id=${id}`);
+      const row = await this.data.markRead(this.namespace, id, userId);
+      if (!row) {
+        throw new HttpException("Notification not found", HttpStatus.NOT_FOUND);
+      }
+      return NotificationMapper.toResponse(row);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.markRead userId=${userId} id=${id}`,
+        "Could not mark the notification as read",
+      );
+    }
   }
 
   async markAllRead(userId: string): Promise<{ updated: number }> {
-    const updated = await this.data.markAllRead(this.namespace, userId);
-    return { updated };
+    try {
+      this.logger.debug(`markAllRead userId=${userId}`);
+      const updated = await this.data.markAllRead(this.namespace, userId);
+      return { updated };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.markAllRead userId=${userId}`,
+        "Could not mark all notifications as read",
+      );
+    }
   }
 
   async registerDeviceToken(userId: string, dto: RegisterDeviceTokenReqDto): Promise<{ ok: true }> {
-    const namespace = this.namespace;
-    const token = dto.token.trim();
-    const existing = await this.data.findDeviceTokenByToken(namespace, token);
-    const now = new Date();
+    try {
+      this.logger.debug(`registerDeviceToken userId=${userId}`);
+      const namespace = this.namespace;
+      const token = dto.token.trim();
+      const existing = await this.data.findDeviceTokenByToken(namespace, token);
+      const now = new Date();
 
-    if (existing) {
-      existing.userId = userId;
-      existing.platform = dto.platform || existing.platform || "UNKNOWN";
-      existing.lastSeenAt = now;
-      existing.updatedBy = userId;
-      existing.deletedAt = null;
-      existing.deletedBy = null;
-      await this.data.saveDeviceToken(namespace, existing);
+      if (existing) {
+        existing.userId = userId;
+        existing.platform = dto.platform || existing.platform || "UNKNOWN";
+        existing.lastSeenAt = now;
+        existing.updatedBy = userId;
+        existing.deletedAt = null;
+        existing.deletedBy = null;
+        await this.data.saveDeviceToken(namespace, existing);
+        return { ok: true };
+      }
+
+      const row = new DeviceToken();
+      row.id = randomUUID();
+      row.userId = userId;
+      row.token = token;
+      row.platform = dto.platform || "UNKNOWN";
+      row.lastSeenAt = now;
+      row.createdBy = userId;
+      row.updatedBy = userId;
+      await this.data.saveDeviceToken(namespace, row);
       return { ok: true };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.registerDeviceToken userId=${userId}`,
+        "Could not register this device for push notifications",
+      );
     }
-
-    const row = new DeviceToken();
-    row.id = randomUUID();
-    row.userId = userId;
-    row.token = token;
-    row.platform = dto.platform || "UNKNOWN";
-    row.lastSeenAt = now;
-    row.createdBy = userId;
-    row.updatedBy = userId;
-    await this.data.saveDeviceToken(namespace, row);
-    return { ok: true };
   }
 
   async unregisterDeviceToken(userId: string, token: string): Promise<{ ok: true }> {
-    await this.data.softDeleteDeviceToken(this.namespace, token.trim(), userId);
-    return { ok: true };
+    try {
+      this.logger.debug(`unregisterDeviceToken userId=${userId}`);
+      await this.data.softDeleteDeviceToken(this.namespace, token.trim(), userId);
+      return { ok: true };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.unregisterDeviceToken userId=${userId}`,
+        "Could not unregister this device",
+      );
+    }
   }
 
   async getPreferences(userId: string): Promise<NotificationPreferenceResDto> {
-    const row = await this.data.findPreferenceByUserId(this.namespace, userId);
-    if (!row) return NotificationMapper.defaultPreferences();
-    return NotificationMapper.toPreferenceResponse(row);
+    try {
+      this.logger.debug(`getPreferences userId=${userId}`);
+      const row = await this.data.findPreferenceByUserId(this.namespace, userId);
+      if (!row) return NotificationMapper.defaultPreferences();
+      return NotificationMapper.toPreferenceResponse(row);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.getPreferences userId=${userId}`,
+        "Could not load your notification preferences",
+      );
+    }
   }
 
   async updatePreferences(
     userId: string,
     dto: UpdateNotificationPreferenceReqDto,
   ): Promise<NotificationPreferenceResDto> {
-    const namespace = this.namespace;
-    let row = await this.data.findPreferenceByUserId(namespace, userId);
-    if (!row) {
-      row = new NotificationPreference();
-      row.id = randomUUID();
-      row.userId = userId;
-      row.messagesEnabled = 1;
-      row.projectsEnabled = 1;
-      row.outpassEnabled = 1;
-      row.sportsEnabled = 1;
-      row.marketplaceEnabled = 1;
-      row.connectEnabled = 1;
-      row.campusEnabled = 1;
-      row.createdBy = userId;
+    try {
+      this.logger.debug(`updatePreferences userId=${userId}`);
+      const namespace = this.namespace;
+      let row = await this.data.findPreferenceByUserId(namespace, userId);
+      if (!row) {
+        row = new NotificationPreference();
+        row.id = randomUUID();
+        row.userId = userId;
+        row.messagesEnabled = 1;
+        row.projectsEnabled = 1;
+        row.outpassEnabled = 1;
+        row.sportsEnabled = 1;
+        row.marketplaceEnabled = 1;
+        row.connectEnabled = 1;
+        row.campusEnabled = 1;
+        row.createdBy = userId;
+      }
+
+      if (dto.messagesEnabled !== undefined) row.messagesEnabled = dto.messagesEnabled ? 1 : 0;
+      if (dto.projectsEnabled !== undefined) row.projectsEnabled = dto.projectsEnabled ? 1 : 0;
+      if (dto.outpassEnabled !== undefined) row.outpassEnabled = dto.outpassEnabled ? 1 : 0;
+      if (dto.sportsEnabled !== undefined) row.sportsEnabled = dto.sportsEnabled ? 1 : 0;
+      if (dto.marketplaceEnabled !== undefined) row.marketplaceEnabled = dto.marketplaceEnabled ? 1 : 0;
+      if (dto.connectEnabled !== undefined) row.connectEnabled = dto.connectEnabled ? 1 : 0;
+      if (dto.campusEnabled !== undefined) row.campusEnabled = dto.campusEnabled ? 1 : 0;
+      row.updatedBy = userId;
+
+      const saved = await this.data.savePreference(namespace, row);
+      return NotificationMapper.toPreferenceResponse(saved);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.updatePreferences userId=${userId}`,
+        "Could not update your notification preferences",
+      );
     }
-
-    if (dto.messagesEnabled !== undefined) row.messagesEnabled = dto.messagesEnabled ? 1 : 0;
-    if (dto.projectsEnabled !== undefined) row.projectsEnabled = dto.projectsEnabled ? 1 : 0;
-    if (dto.outpassEnabled !== undefined) row.outpassEnabled = dto.outpassEnabled ? 1 : 0;
-    if (dto.sportsEnabled !== undefined) row.sportsEnabled = dto.sportsEnabled ? 1 : 0;
-    if (dto.marketplaceEnabled !== undefined) row.marketplaceEnabled = dto.marketplaceEnabled ? 1 : 0;
-    if (dto.connectEnabled !== undefined) row.connectEnabled = dto.connectEnabled ? 1 : 0;
-    if (dto.campusEnabled !== undefined) row.campusEnabled = dto.campusEnabled ? 1 : 0;
-    row.updatedBy = userId;
-
-    const saved = await this.data.savePreference(namespace, row);
-    return NotificationMapper.toPreferenceResponse(saved);
   }
 
   private async isCategoryEnabled(

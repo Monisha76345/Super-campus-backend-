@@ -8,8 +8,8 @@ export class UpdateOutpassStatusReqDto {
     enum: [OutpassStatus.APPROVED, OutpassStatus.REJECTED],
     example: OutpassStatus.APPROVED,
   })
-  @IsEnum(OutpassStatus)
-  @IsNotEmpty()
+  @IsEnum(OutpassStatus, { message: "status must be APPROVED or REJECTED" })
+  @IsNotEmpty({ message: "status is required" })
   status: OutpassStatus;
 
   @ApiPropertyOptional({
@@ -17,6 +17,6 @@ export class UpdateOutpassStatusReqDto {
     example: "Exam period active, leaves not permitted.",
   })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "rejectionReason must be text" })
   rejectionReason?: string;
 }

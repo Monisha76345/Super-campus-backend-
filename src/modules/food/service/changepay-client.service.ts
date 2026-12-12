@@ -7,23 +7,11 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-
-type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-
-export interface ChangePayRequestOptions {
-  method?: HttpMethod;
-  path: string;
-  vendorJwt?: string;
-  query?: Record<string, string | number | boolean | undefined | null>;
-  body?: unknown;
-  appName?: boolean;
-}
-
-interface RawHttpResponse {
-  status: number;
-  statusText: string;
-  text: string;
-}
+import type {
+  ChangePayHttpMethod,
+  ChangePayRawHttpResponse,
+  ChangePayRequestOptions,
+} from "../types/food.types";
 
 @Injectable()
 export class ChangePayClientService {
@@ -92,7 +80,7 @@ export class ChangePayClientService {
       headers.AppName = this.appName;
     }
 
-    let response: RawHttpResponse;
+    let response: ChangePayRawHttpResponse;
     try {
       // Use Node http(s) directly so ambient HTTP(S)_PROXY from local tooling
       // does not break ChangePay (global fetch/undici honors proxy env vars).
@@ -129,10 +117,10 @@ export class ChangePayClientService {
 
   private send(
     url: URL,
-    method: HttpMethod,
+    method: ChangePayHttpMethod,
     headers: Record<string, string>,
     bodyText?: string,
-  ): Promise<RawHttpResponse> {
+  ): Promise<ChangePayRawHttpResponse> {
     const transport = url.protocol === "http:" ? http : https;
     return new Promise((resolve, reject) => {
       const req = transport.request(

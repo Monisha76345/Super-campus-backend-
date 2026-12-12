@@ -1,0 +1,28 @@
+---
+description: SRP, SOLID, and production-grade readability for backend TypeScript
+globs: src/**/*.ts
+alwaysApply: false
+---
+
+# SRP, SOLID, and readable production code
+
+## Single responsibility
+
+- One file, one reason to change. Split mappers, helpers, types, and I/O.
+- Functions do one thing; name them after that thing.
+- Prefer a thin service that calls focused helpers/DataService over a god class.
+
+## SOLID (practical)
+
+- **S** — Keep modules small; extract when a unit mixes mapping, I/O, and policy.
+- **O** — Add behavior via new helpers/methods; avoid growing opaque `if` trees.
+- **L** — Honor published contracts (DTO shapes, service method guarantees).
+- **I** — Depend on narrow collaborators (own DataService / other module Service), not unrelated repos.
+- **D** — Controllers depend on Services; Services depend on DataServices/other Services — never invert layers.
+
+## Production grade
+
+- Validate at the HTTP boundary (DTOs). Fail with clear user-facing messages.
+- Do not silently drop required behavior.
+- Prefer small, reviewable diffs. Do not rewrite working modules "for cleanliness" unless asked.
+- When extracting types/constants from a service, preserve behavior exactly.

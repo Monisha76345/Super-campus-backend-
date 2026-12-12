@@ -1,0 +1,43 @@
+---
+description: Team coding standards — types, constants, enums, logging, no Promise.all fan-out, no queries in loops
+alwaysApply: true
+---
+
+# Backend coding standards
+
+Applies to every file under `src/`. Where an older rule in this folder conflicts on types-in-services or query-in-loops, this file + `backend-no-types-in-services.mdc` / `backend-no-queries-in-loops.mdc` win. Architecture and DataService rules still follow `prompt/prompt.txt`.
+
+## Code organization
+
+- **Types** (`type`, `interface`) → module `types/` (e.g. `types/connect.types.ts`). Not inside service, controller, repository, mapper, or helper files.
+- **Constants** (limits, patterns, repeated messages) → module `constants/`. No magic numbers / repeated strings in services or DTOs when reusable.
+- **Enums / status codes** → module `enum/`. Do not inline string-literal unions for status/type codes in services.
+- Keep each responsibility in its own file: controller, service, data-service, repository, mapper, helpers, types, constants, enum.
+- Logic repeated in a second place moves to one shared helper in the module.
+- **STRICT for services:** never declare `type` / `interface` / `enum` / module-level `const` inside `*.service.ts` (including `*-data.service.ts`). See `backend-no-types-in-services.mdc`.
+
+## Naming and clean code
+
+- Names say what the thing is. Avoid unclear abbreviations.
+- Comments explain why, not what.
+
+## Error handling
+
+- Controller-facing service methods: try/catch + `rethrowServiceError` from `src/core/common/http/service-error.ts`.
+- Expected failures: `throw new HttpException('plain sentence', HttpStatus.<STATUS>)`.
+- Controllers never catch; `AllExceptionsFilter` returns `ApiResponseDto.error(...)`.
+- Request DTO validators must include `{ message: '...' }` — see `backend-api-conventions.mdc`.
+- Full rules: `backend-errors.mdc`.
+
+
+## Service logging
+
+- Use NestJS `Logger` with `ClassName.name`.
+- Log useful context: `userId`, namespace/tenant, entity ids. Never log passwords, tokens, OTPs, or secrets.
+- Prefer a debug/log line at the start of public service methods stating the action and ids.
+
+## Async work and database access
+
+- Prefer sequential `await` for dependent or write-heavy DB work. Do not fan out DB writes with `Promise.all`.
+- Never run a database query inside a loop. For many rows: one bulk `save`, `In([...])`, grouped query, or query builder. Build lookups in memory with a `Map`.
+- Loops over data already in memory are fine. Only the database call must stay out of the loop.

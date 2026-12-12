@@ -6,17 +6,17 @@ export class LoginReqDto {
     example: "1nt22ad015.druva@nmit.ac.in",
     description: "College email for student, faculty, and admin. Alumni use their USN.",
   })
-  @IsString()
-  @MinLength(3)
+  @IsString({ message: "email must be text" })
+  @MinLength(3, { message: "email must be at least 3 characters" })
   email: string;
 
   @ApiProperty({ example: "campus2026" })
-  @IsString()
-  @MinLength(1)
+  @IsString({ message: "password must be text" })
+  @MinLength(1, { message: "password is required" })
   password: string;
 
   @ApiPropertyOptional({ example: "nmit", description: "Campus code. Defaults to DEFAULT_TENANT_ID." })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "tenantId must be text" })
   tenantId?: string;
 }

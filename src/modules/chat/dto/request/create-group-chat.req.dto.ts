@@ -3,13 +3,13 @@ import { ArrayMinSize, IsArray, IsNotEmpty, IsOptional, IsString, MaxLength } fr
 
 export class CreateGroupChatReqDto {
   @ApiProperty({ description: "Group name / title", example: "Study Group CSE" })
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(100)
+  @IsString({ message: "name must be text" })
+  @IsNotEmpty({ message: "name is required" })
+  @MaxLength(100, { message: "name must be at most 100 characters" })
   name: string;
 
   @ApiProperty({ description: "Optional group profile photo key or URL", required: false })
-  @IsString()
+  @IsString({ message: "photoKey must be text" })
   @IsOptional()
   photoKey?: string;
 
@@ -17,8 +17,8 @@ export class CreateGroupChatReqDto {
     description: "Array of participant User IDs to add to the group",
     example: ["22222222-2222-4222-8222-222222222222"],
   })
-  @IsArray()
-  @ArrayMinSize(1)
-  @IsString({ each: true })
+  @IsArray({ message: "memberUserIds must be an array" })
+  @ArrayMinSize(1, { message: "memberUserIds must include at least 1 member" })
+  @IsString({ each: true, message: "each memberUserIds entry must be text" })
   memberUserIds: string[];
 }

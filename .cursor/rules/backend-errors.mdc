@@ -1,0 +1,42 @@
+---
+description: Try/catch, HTTP exceptions, user-facing error messages, and logging in backend services
+globs: src/**/*.ts
+alwaysApply: false
+---
+
+# Error handling
+
+Every **service method a controller or guard calls** wraps its body in try/catch and ends with `rethrowServiceError` from `src/core/common/http/service-error.ts`.
+
+Do **not** wrap methods only called by other services, pure one-line delegations (`return this.other.method(...)`), or private helpers. Their callers already wrap the HTTP entry point.
+
+```ts
+private readonly logger = new Logger(ConnectService.name);
+
+async getEvent(eventId: string): Promise<CampusEventResDto> {
+  try {
+    this.logger.debug(`getEvent eventId=${eventId}`);
+    const event = await this.data.findEventById(namespace, eventId);
+    if (!event) {
+      throw new HttpException('Event not found', HttpStatus.NOT_FOUND);
+    }
+    return toCampusEventRes(event);
+  } catch (error) {
+    rethrowServiceError(
+      error,
+      this.logger,
+      `ConnectService.getEvent eventId=${eventId}`,
+      'Could not load the event',
+    );
+  }
+}
+```
+
+- Expected failures: throw `new HttpException('<message>', HttpStatus.<STATUS>)` with an explicit status (`BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`) and **one plain sentence** the user can act on. Prefer `HttpException` over subclasses (`NotFoundException`, …) and avoid numeric status literals.
+- `rethrowServiceError` passes through `HttpException` and TypeORM `QueryFailedError` (the filter maps duplicate keys to 409). Anything else is logged with stack and becomes a 500 (`UserFacingInternalError`) with your fallback message — shown even in production.
+- Fallback message: "Could not \<verb\> \<thing\>" from the user's point of view ("Could not create the club"). Not "Error" or internal class names.
+- Context argument: `'ClassName.method'`, optionally followed by ids.
+- Controllers never catch. `AllExceptionsFilter` builds the `ApiResponseDto` error envelope (`success: false`, `message`, `errorCode`, `data`).
+- Never swallow errors (`catch {}` or returning `null` to hide a failure).
+- Log context as ids (`userId`, namespace/tenant, entity ids). Never log tokens, passwords, OTPs, or secrets.
+- Use NestJS `Logger` with `ClassName.name`.

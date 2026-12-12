@@ -1,14 +1,5 @@
 import { Injectable, Logger } from "@nestjs/common";
-
-export interface ExpoPushMessage {
-  to: string;
-  title: string;
-  body: string;
-  data?: Record<string, unknown>;
-  sound?: "default" | null;
-  badge?: number;
-  channelId?: string;
-}
+import type { ExpoPushMessage } from "../types/notification.types";
 
 @Injectable()
 export class ExpoPushService {

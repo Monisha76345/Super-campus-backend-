@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
-import { BadRequestException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
@@ -31,23 +32,28 @@ export class OutpassService {
   ) {}
 
   async create(userId: string, body: CreateOutpassReqDto): Promise<OutpassResDto> {
-    const namespace = this.tenantContext.getTenantId();
+    try {
+      this.logger.debug(`create userId=${userId}`);
+      const namespace = this.tenantContext.getTenantId();
     const departure = new Date(body.departureTime);
     const returnTime = new Date(body.returnTime);
 
     if (isNaN(departure.getTime()) || isNaN(returnTime.getTime())) {
-      throw new BadRequestException("Invalid departure or return timestamp");
+      throw new HttpException("Invalid departure or return timestamp", HttpStatus.BAD_REQUEST);
     }
 
     if (returnTime <= departure) {
-      throw new BadRequestException("Return time must be after departure time");
+      throw new HttpException("Return time must be after departure time", HttpStatus.BAD_REQUEST);
     }
 
     // Retrieve student profile and info through UserService (respecting layer boundaries)
     const student = await this.user.getStudentForOutpass(userId);
 
     if (!student.isHostelite) {
-      throw new BadRequestException("Outpass requests are only permitted for registered hostelite students");
+      throw new HttpException(
+        "Outpass requests are only permitted for registered hostelite students",
+        HttpStatus.BAD_REQUEST,
+      );
     }
 
     // If return is on another day or after 10:00 PM, it is strictly classified as LEAVE
@@ -97,40 +103,80 @@ export class OutpassService {
     );
 
     return OutpassMapper.toResponse(saved);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `OutpassService.create userId=${userId}`,
+        "Could not create your outpass request",
+      );
+    }
   }
 
   async getMyRequests(userId: string): Promise<OutpassResDto[]> {
-    const namespace = this.tenantContext.getTenantId();
-    const rows = await this.data.findByStudentId(namespace, userId);
-    return rows.map(OutpassMapper.toResponse);
+    try {
+      this.logger.debug(`getMyRequests userId=${userId}`);
+      const namespace = this.tenantContext.getTenantId();
+      const rows = await this.data.findByStudentId(namespace, userId);
+      return rows.map(OutpassMapper.toResponse);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `OutpassService.getMyRequests userId=${userId}`,
+        "Could not load your outpass requests",
+      );
+    }
   }
 
   async getAdminRequests(): Promise<OutpassResDto[]> {
-    const namespace = this.tenantContext.getTenantId();
-    const rows = await this.data.findAll(namespace, 100);
-    return rows.map(OutpassMapper.toResponse);
+    try {
+      this.logger.debug("getAdminRequests");
+      const namespace = this.tenantContext.getTenantId();
+      const rows = await this.data.findAll(namespace, 100);
+      return rows.map(OutpassMapper.toResponse);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        "OutpassService.getAdminRequests",
+        "Could not load outpass requests",
+      );
+    }
   }
 
   async getById(userId: string, id: string): Promise<OutpassResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const row = await this.data.findById(namespace, id);
-    if (!row) {
-      throw new NotFoundException("Outpass request not found");
+    try {
+      this.logger.debug(`getById userId=${userId} id=${id}`);
+      const namespace = this.tenantContext.getTenantId();
+      const row = await this.data.findById(namespace, id);
+      if (!row) {
+        throw new HttpException("Outpass request not found", HttpStatus.NOT_FOUND);
+      }
+      return OutpassMapper.toResponse(row);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `OutpassService.getById userId=${userId} id=${id}`,
+        "Could not load the outpass request",
+      );
     }
-    return OutpassMapper.toResponse(row);
   }
 
   async cancel(userId: string, id: string): Promise<OutpassResDto> {
-    const namespace = this.tenantContext.getTenantId();
+    try {
+      this.logger.debug(`cancel userId=${userId} id=${id}`);
+      const namespace = this.tenantContext.getTenantId();
     const row = await this.data.findById(namespace, id);
     if (!row) {
-      throw new NotFoundException("Outpass request not found");
+      throw new HttpException("Outpass request not found", HttpStatus.NOT_FOUND);
     }
     if (row.studentId !== userId) {
-      throw new BadRequestException("You can only cancel your own outpass request");
+      throw new HttpException("You can only cancel your own outpass request", HttpStatus.BAD_REQUEST);
     }
     if (row.status !== OutpassStatus.PENDING) {
-      throw new BadRequestException("Only pending outpass requests can be cancelled");
+      throw new HttpException("Only pending outpass requests can be cancelled", HttpStatus.BAD_REQUEST);
     }
 
     row.status = OutpassStatus.CANCELLED;
@@ -138,16 +184,26 @@ export class OutpassService {
     const saved = await this.data.save(namespace, row);
     this.logger.log(`Cancelled outpass ${saved.id} by student ${userId} on ${namespace}`);
     return OutpassMapper.toResponse(saved);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `OutpassService.cancel userId=${userId} id=${id}`,
+        "Could not cancel your outpass request",
+      );
+    }
   }
 
   async review(actorId: string, id: string, body: UpdateOutpassStatusReqDto): Promise<OutpassResDto> {
-    const namespace = this.tenantContext.getTenantId();
+    try {
+      this.logger.debug(`review actorId=${actorId} id=${id}`);
+      const namespace = this.tenantContext.getTenantId();
     const row = await this.data.findById(namespace, id);
     if (!row) {
-      throw new NotFoundException("Outpass request not found");
+      throw new HttpException("Outpass request not found", HttpStatus.NOT_FOUND);
     }
     if (row.status !== OutpassStatus.PENDING) {
-      throw new BadRequestException("This outpass request is no longer pending");
+      throw new HttpException("This outpass request is no longer pending", HttpStatus.BAD_REQUEST);
     }
 
     row.status = body.status;
@@ -173,14 +229,24 @@ export class OutpassService {
     });
 
     return OutpassMapper.toResponse(saved);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `OutpassService.review actorId=${actorId} id=${id}`,
+        "Could not review the outpass request",
+      );
+    }
   }
 
   async gateScan(actorId: string, body: GateScanReqDto): Promise<GateScanResDto> {
-    const namespace = this.tenantContext.getTenantId();
+    try {
+      this.logger.debug(`gateScan actorId=${actorId}`);
+      const namespace = this.tenantContext.getTenantId();
     const token = body.qrToken.trim();
     const row = await this.data.findByQrTokenOrId(namespace, token);
     if (!row) {
-      throw new NotFoundException("Invalid QR token: No matching outpass found.");
+      throw new HttpException("Invalid QR token: No matching outpass found.", HttpStatus.NOT_FOUND);
     }
 
     // Auto-detect scan action if not explicitly supplied
@@ -191,8 +257,9 @@ export class OutpassService {
       } else if (row.status === OutpassStatus.ACTIVE) {
         action = "ENTRY";
       } else {
-        throw new BadRequestException(
-          `Cannot scan outpass: Current status is '${row.status}'. Only APPROVED (for exit) or ACTIVE (for entry) passes can be scanned at the gate.`
+        throw new HttpException(
+          `Cannot scan outpass: Current status is '${row.status}'. Only APPROVED (for exit) or ACTIVE (for entry) passes can be scanned at the gate.`,
+          HttpStatus.BAD_REQUEST,
         );
       }
     }
@@ -203,8 +270,9 @@ export class OutpassService {
 
     if (action === "EXIT") {
       if (row.status !== OutpassStatus.APPROVED) {
-        throw new BadRequestException(
-          `Cannot log EXIT: Outpass status must be 'APPROVED' (Current status: '${row.status}').`
+        throw new HttpException(
+          `Cannot log EXIT: Outpass status must be 'APPROVED' (Current status: '${row.status}').`,
+          HttpStatus.BAD_REQUEST,
         );
       }
       row.status = OutpassStatus.ACTIVE;
@@ -228,8 +296,9 @@ export class OutpassService {
     } else {
       // ENTRY
       if (row.status !== OutpassStatus.ACTIVE) {
-        throw new BadRequestException(
-          `Cannot log ENTRY: Outpass status must be 'ACTIVE' (Current status: '${row.status}').`
+        throw new HttpException(
+          `Cannot log ENTRY: Outpass status must be 'ACTIVE' (Current status: '${row.status}').`,
+          HttpStatus.BAD_REQUEST,
         );
       }
       const isOverdue = now > new Date(row.returnTime);
@@ -285,5 +354,13 @@ export class OutpassService {
       smsSent,
       messageText,
     };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `OutpassService.gateScan actorId=${actorId}`,
+        "Could not record the gate scan",
+      );
+    }
   }
 }

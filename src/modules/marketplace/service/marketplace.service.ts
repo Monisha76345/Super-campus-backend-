@@ -1,10 +1,5 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { randomUUID } from "crypto";
 import { ROLES } from "src/core/common/constants/roles";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
@@ -63,7 +58,9 @@ export class MarketplaceService {
     user: JwtPayload,
     dto: CreateMarketplaceItemReqDto,
   ): Promise<MarketplaceItemResDto> {
-    const namespace = this.tenantContext.getTenantId();
+    try {
+      this.logger.debug(`createItem userId=${user.sub}`);
+      const namespace = this.tenantContext.getTenantId();
     const itemId = randomUUID();
     const isAdmin = this.checkIsAdmin(user);
 
@@ -104,13 +101,23 @@ export class MarketplaceService {
 
     const saved = await this.data.save(namespace, item);
     return MarketplaceMapper.toResponse(saved, false);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.createItem userId=${user.sub}`,
+        "Could not create the marketplace listing",
+      );
+    }
   }
 
   async findAll(
     user: JwtPayload,
     query: MarketplaceQueryDto,
   ): Promise<MarketplaceItemResDto[]> {
-    const namespace = this.tenantContext.getTenantId();
+    try {
+      this.logger.debug(`findAll userId=${user.sub}`);
+      const namespace = this.tenantContext.getTenantId();
     const items = await this.data.findAll(namespace, {
       status: MarketplaceStatus.APPROVED,
       category: query.category,
@@ -126,10 +133,20 @@ export class MarketplaceService {
     return items.map((item) =>
       MarketplaceMapper.toResponse(item, userLikes.has(item.id)),
     );
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.findAll userId=${user.sub}`,
+        "Could not load marketplace listings",
+      );
+    }
   }
 
   async findMyItems(user: JwtPayload): Promise<MarketplaceItemResDto[]> {
-    const namespace = this.tenantContext.getTenantId();
+    try {
+      this.logger.debug(`findMyItems userId=${user.sub}`);
+      const namespace = this.tenantContext.getTenantId();
     const items = await this.data.findMyItems(namespace, user.sub);
 
     const itemIds = items.map((i) => i.id);
@@ -138,13 +155,26 @@ export class MarketplaceService {
     return items.map((item) =>
       MarketplaceMapper.toResponse(item, userLikes.has(item.id)),
     );
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.findMyItems userId=${user.sub}`,
+        "Could not load your marketplace listings",
+      );
+    }
   }
 
   async findPending(user: JwtPayload): Promise<MarketplaceItemResDto[]> {
-    if (!this.checkIsAdmin(user)) {
-      throw new ForbiddenException("Only campus administrators can access the review queue");
-    }
-    const namespace = this.tenantContext.getTenantId();
+    try {
+      this.logger.debug(`findPending userId=${user.sub}`);
+      if (!this.checkIsAdmin(user)) {
+        throw new HttpException(
+          "Only campus administrators can access the review queue",
+          HttpStatus.FORBIDDEN,
+        );
+      }
+      const namespace = this.tenantContext.getTenantId();
     const items = await this.data.findPending(namespace);
 
     const itemIds = items.map((i) => i.id);
@@ -153,17 +183,35 @@ export class MarketplaceService {
     return items.map((item) =>
       MarketplaceMapper.toResponse(item, userLikes.has(item.id)),
     );
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.findPending userId=${user.sub}`,
+        "Could not load pending marketplace listings",
+      );
+    }
   }
 
   async findById(user: JwtPayload, id: string): Promise<MarketplaceItemResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const item = await this.data.findById(namespace, id);
-    if (!item) {
-      throw new NotFoundException("Marketplace item not found");
-    }
+    try {
+      this.logger.debug(`findById userId=${user.sub} id=${id}`);
+      const namespace = this.tenantContext.getTenantId();
+      const item = await this.data.findById(namespace, id);
+      if (!item) {
+        throw new HttpException("Marketplace item not found", HttpStatus.NOT_FOUND);
+      }
 
-    const like = await this.data.findLike(namespace, id, user.sub);
-    return MarketplaceMapper.toResponse(item, !!like);
+      const like = await this.data.findLike(namespace, id, user.sub);
+      return MarketplaceMapper.toResponse(item, !!like);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.findById userId=${user.sub} id=${id}`,
+        "Could not load the marketplace listing",
+      );
+    }
   }
 
   async updateStatus(
@@ -171,13 +219,15 @@ export class MarketplaceService {
     id: string,
     dto: UpdateItemStatusReqDto,
   ): Promise<MarketplaceItemResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const item = await this.data.findById(namespace, id);
-    if (!item) {
-      throw new NotFoundException("Marketplace item not found");
-    }
+    try {
+      this.logger.debug(`updateStatus userId=${user.sub} id=${id}`);
+      const namespace = this.tenantContext.getTenantId();
+      const item = await this.data.findById(namespace, id);
+      if (!item) {
+        throw new HttpException("Marketplace item not found", HttpStatus.NOT_FOUND);
+      }
 
-    const isAdmin = this.checkIsAdmin(user);
+      const isAdmin = this.checkIsAdmin(user);
     const isSeller = item.sellerId === user.sub;
 
     if (
@@ -185,7 +235,10 @@ export class MarketplaceService {
       dto.status === MarketplaceStatus.REJECTED
     ) {
       if (!isAdmin) {
-        throw new ForbiddenException("Only administrators can approve or reject listings");
+        throw new HttpException(
+          "Only administrators can approve or reject listings",
+          HttpStatus.FORBIDDEN,
+        );
       }
       item.status = dto.status;
       item.approvedBy = user.sub;
@@ -197,7 +250,10 @@ export class MarketplaceService {
       }
     } else if (dto.status === MarketplaceStatus.SOLD) {
       if (!isAdmin && !isSeller) {
-        throw new ForbiddenException("Only the seller or administrator can mark this item as sold");
+        throw new HttpException(
+          "Only the seller or administrator can mark this item as sold",
+          HttpStatus.FORBIDDEN,
+        );
       }
       item.status = MarketplaceStatus.SOLD;
     } else {
@@ -229,14 +285,24 @@ export class MarketplaceService {
 
     const like = await this.data.findLike(namespace, id, user.sub);
     return MarketplaceMapper.toResponse(saved, !!like);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.updateStatus userId=${user.sub} id=${id}`,
+        "Could not update the marketplace listing status",
+      );
+    }
   }
 
   async toggleLike(user: JwtPayload, itemId: string): Promise<MarketplaceLikeResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const item = await this.data.findById(namespace, itemId);
-    if (!item) {
-      throw new NotFoundException("Marketplace item not found");
-    }
+    try {
+      this.logger.debug(`toggleLike userId=${user.sub} itemId=${itemId}`);
+      const namespace = this.tenantContext.getTenantId();
+      const item = await this.data.findById(namespace, itemId);
+      if (!item) {
+        throw new HttpException("Marketplace item not found", HttpStatus.NOT_FOUND);
+      }
 
     const existingLike = await this.data.findLike(namespace, itemId, user.sub);
 
@@ -254,21 +320,42 @@ export class MarketplaceService {
       const updatedCount = await this.data.adjustLikeCount(namespace, itemId, 1);
       return { isLiked: true, likeCount: updatedCount };
     }
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.toggleLike userId=${user.sub} itemId=${itemId}`,
+        "Could not update the like on this listing",
+      );
+    }
   }
 
   async deleteItem(user: JwtPayload, id: string): Promise<void> {
-    const namespace = this.tenantContext.getTenantId();
-    const item = await this.data.findById(namespace, id);
-    if (!item) {
-      throw new NotFoundException("Marketplace item not found");
-    }
+    try {
+      this.logger.debug(`deleteItem userId=${user.sub} id=${id}`);
+      const namespace = this.tenantContext.getTenantId();
+      const item = await this.data.findById(namespace, id);
+      if (!item) {
+        throw new HttpException("Marketplace item not found", HttpStatus.NOT_FOUND);
+      }
 
-    const isAdmin = this.checkIsAdmin(user);
-    const isSeller = item.sellerId === user.sub;
-    if (!isAdmin && !isSeller) {
-      throw new ForbiddenException("You do not have permission to delete this listing");
-    }
+      const isAdmin = this.checkIsAdmin(user);
+      const isSeller = item.sellerId === user.sub;
+      if (!isAdmin && !isSeller) {
+        throw new HttpException(
+          "You do not have permission to delete this listing",
+          HttpStatus.FORBIDDEN,
+        );
+      }
 
-    await this.data.softDelete(namespace, id, user.sub);
+      await this.data.softDelete(namespace, id, user.sub);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.deleteItem userId=${user.sub} id=${id}`,
+        "Could not delete the marketplace listing",
+      );
+    }
   }
 }

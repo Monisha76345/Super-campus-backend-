@@ -1,0 +1,1 @@
+export const PROFILE_HANDLE_REGEX = /^[a-z0-9_]{3,40}$/;

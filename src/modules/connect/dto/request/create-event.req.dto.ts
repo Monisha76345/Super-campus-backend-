@@ -3,37 +3,37 @@ import { IsNotEmpty, IsNumber, IsOptional, IsString } from "class-validator";
 
 export class CreateEventReqDto {
   @ApiProperty({ description: "Title of the campus event" })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: "title must be text" })
+  @IsNotEmpty({ message: "title is required" })
   title: string;
 
   @ApiProperty({ description: "Event description and participation details" })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: "description must be text" })
+  @IsNotEmpty({ message: "description is required" })
   description: string;
 
   @ApiProperty({ description: "Venue / Hall / Auditorium / Link" })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: "venue must be text" })
+  @IsNotEmpty({ message: "venue is required" })
   venue: string;
 
   @ApiProperty({ description: "Start time (yyyy-MM-dd HH:mm or ISO)" })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: "startsAt must be text" })
+  @IsNotEmpty({ message: "startsAt is required" })
   startsAt: string;
 
   @ApiProperty({ description: "End time (yyyy-MM-dd HH:mm or ISO)" })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: "endsAt must be text" })
+  @IsNotEmpty({ message: "endsAt is required" })
   endsAt: string;
 
   @ApiPropertyOptional({ description: "Maximum capacity (optional)" })
-  @IsNumber()
+  @IsNumber({}, { message: "capacity must be a number" })
   @IsOptional()
   capacity?: number;
 
   @ApiPropertyOptional({ description: "Google Forms / Sheets URL for participant registrations" })
-  @IsString()
+  @IsString({ message: "googleFormsUrl must be text" })
   @IsOptional()
   googleFormsUrl?: string;
 }

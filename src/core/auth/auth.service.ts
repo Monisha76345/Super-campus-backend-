@@ -1,29 +1,23 @@
-import { Injectable, UnauthorizedException } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
-import { LoginReqDto } from "./dto/login.req.dto";
-import { LoginResDto } from "./dto/login.res.dto";
+import { rethrowServiceError } from "../common/http/service-error";
+import { TenantContextService } from "../tenant/tenant-context.service";
 import { ActivationTokenResDto } from "src/modules/user/dto/response/activation-token.res.dto";
 import { DirectoryResDto } from "src/modules/user/dto/response/directory.res.dto";
 import { OtpSentResDto } from "src/modules/user/dto/response/otp-sent.res.dto";
-import { ResetTokenResDto } from "./dto/reset-token.res.dto";
 import { SessionAccount } from "src/modules/user/dto/response/session-account";
 import { UserService } from "src/modules/user/service/user.service";
-import { TenantContextService } from "../tenant/tenant-context.service";
-
-const LOCAL_ROLES = ["student", "faculty", "warden", "alumni", "superadmin"] as const;
-type LocalRole = (typeof LOCAL_ROLES)[number];
-
-const LOCAL_JWT_ROLE: Record<LocalRole, string> = {
-  student: "STUDENT",
-  faculty: "FACULTY",
-  warden: "WARDEN",
-  alumni: "ALUMNI",
-  superadmin: "SUPER_ADMIN",
-};
+import { LOCAL_JWT_ROLE } from "./constants/auth.constants";
+import { LoginReqDto } from "./dto/login.req.dto";
+import { LoginResDto } from "./dto/login.res.dto";
+import { ResetTokenResDto } from "./dto/reset-token.res.dto";
+import type { LocalRole } from "./types/auth.types";
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly jwtService: JwtService,
     private readonly config: ConfigService,
@@ -32,32 +26,54 @@ export class AuthService {
   ) {}
 
   async login(body: LoginReqDto): Promise<LoginResDto> {
-    const lookup = await this.users.authenticate(body.email, body.password);
-    if (lookup.kind === "ok") {
-      return this.issue(lookup.account);
+    try {
+      this.logger.debug(`login email=${body.email.trim().toLowerCase()}`);
+      const lookup = await this.users.authenticate(body.email, body.password);
+      if (lookup.kind === "ok") {
+        return this.issue(lookup.account);
+      }
+      if (lookup.kind === "pending") {
+        throw new HttpException(
+          "This college account is not ready. Ask the campus admin",
+          HttpStatus.UNAUTHORIZED,
+        );
+      }
+      if (lookup.kind === "awaiting-approval") {
+        throw new HttpException("Waiting for admin approval", HttpStatus.UNAUTHORIZED);
+      }
+      if (lookup.kind === "needs-mobile") {
+        throw new HttpException(
+          "Submit your USN and mobile number for admin verification",
+          HttpStatus.UNAUTHORIZED,
+        );
+      }
+      if (lookup.kind === "needs-otp") {
+        throw new HttpException(
+          "Verify the code sent to your mobile, then set a password",
+          HttpStatus.UNAUTHORIZED,
+        );
+      }
+      if (lookup.kind === "use-usn") {
+        throw new HttpException(
+          "Alumni sign in with USN, not the college email",
+          HttpStatus.UNAUTHORIZED,
+        );
+      }
+      if (lookup.kind === "disabled") {
+        throw new HttpException("This account is disabled", HttpStatus.UNAUTHORIZED);
+      }
+      if (lookup.kind === "invalid") {
+        throw new HttpException("Invalid email or password", HttpStatus.UNAUTHORIZED);
+      }
+      return this.localLogin(body);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `AuthService.login email=${body.email.trim().toLowerCase()}`,
+        "Could not sign you in",
+      );
     }
-    if (lookup.kind === "pending") {
-      throw new UnauthorizedException("This college account is not ready. Ask the campus admin");
-    }
-    if (lookup.kind === "awaiting-approval") {
-      throw new UnauthorizedException("Waiting for admin approval");
-    }
-    if (lookup.kind === "needs-mobile") {
-      throw new UnauthorizedException("Submit your USN and mobile number for admin verification");
-    }
-    if (lookup.kind === "needs-otp") {
-      throw new UnauthorizedException("Verify the code sent to your mobile, then set a password");
-    }
-    if (lookup.kind === "use-usn") {
-      throw new UnauthorizedException("Alumni sign in with USN, not the college email");
-    }
-    if (lookup.kind === "disabled") {
-      throw new UnauthorizedException("This account is disabled");
-    }
-    if (lookup.kind === "invalid") {
-      throw new UnauthorizedException("Invalid email or password");
-    }
-    return this.localLogin(body);
   }
 
   requestActivation(email: string): Promise<OtpSentResDto> {
@@ -69,8 +85,18 @@ export class AuthService {
   }
 
   async completeActivation(activationToken: string, password: string): Promise<LoginResDto> {
-    const account = await this.users.completeActivation(activationToken, password);
-    return this.issue(account);
+    try {
+      this.logger.debug("completeActivation");
+      const account = await this.users.completeActivation(activationToken, password);
+      return this.issue(account);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        "AuthService.completeActivation",
+        "Could not activate your account",
+      );
+    }
   }
 
   requestPasswordReset(email: string): Promise<OtpSentResDto> {
@@ -78,12 +104,32 @@ export class AuthService {
   }
 
   async verifyPasswordReset(email: string, otp: string): Promise<ResetTokenResDto> {
-    return this.users.verifyPasswordReset(email, otp);
+    try {
+      this.logger.debug(`verifyPasswordReset email=${email.trim().toLowerCase()}`);
+      return await this.users.verifyPasswordReset(email, otp);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `AuthService.verifyPasswordReset email=${email.trim().toLowerCase()}`,
+        "Could not verify the reset code",
+      );
+    }
   }
 
   async completePasswordReset(resetToken: string, password: string): Promise<LoginResDto> {
-    const account = await this.users.completePasswordReset(resetToken, password);
-    return this.issue(account);
+    try {
+      this.logger.debug("completePasswordReset");
+      const account = await this.users.completePasswordReset(resetToken, password);
+      return this.issue(account);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        "AuthService.completePasswordReset",
+        "Could not reset your password",
+      );
+    }
   }
 
   claimAlumni(usn: string, mobile: string, tenantId?: string): Promise<DirectoryResDto> {
@@ -101,8 +147,24 @@ export class AuthService {
     password: string,
     tenantId?: string,
   ): Promise<LoginResDto> {
-    const account = await this.users.completeAlumni(this.campusId(tenantId), usn, mobile, otp, password);
-    return this.issue(account);
+    try {
+      this.logger.debug(`completeAlumni usn=${usn.trim().toUpperCase()}`);
+      const account = await this.users.completeAlumni(
+        this.campusId(tenantId),
+        usn,
+        mobile,
+        otp,
+        password,
+      );
+      return this.issue(account);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `AuthService.completeAlumni usn=${usn.trim().toUpperCase()}`,
+        "Could not complete alumni sign-in",
+      );
+    }
   }
 
   changePassword(userId: string, password: string): Promise<void> {
@@ -134,13 +196,13 @@ export class AuthService {
 
   private localLogin(body: LoginReqDto): LoginResDto {
     if (this.config.get<string>("NODE_ENV") === "production") {
-      throw new UnauthorizedException("Invalid email or password");
+      throw new HttpException("Invalid email or password", HttpStatus.UNAUTHORIZED);
     }
     const email = this.required("LOCAL_LOGIN_EMAIL");
     const password = this.required("LOCAL_LOGIN_PASSWORD");
     const emailMatches = body.email.trim().toLowerCase() === email.toLowerCase();
     if (!emailMatches || body.password !== password) {
-      throw new UnauthorizedException("Invalid email or password");
+      throw new HttpException("Invalid email or password", HttpStatus.UNAUTHORIZED);
     }
     const tenantId = body.tenantId?.trim() || this.required("DEFAULT_TENANT_ID");
     const role = this.localRole(this.required("LOCAL_LOGIN_ROLE"));
@@ -191,16 +253,22 @@ export class AuthService {
     if (value === "campus_admin" || value === "super_admin" || value === "admin") {
       return "superadmin";
     }
-    if (value === "student" || value === "faculty" || value === "warden" || value === "alumni" || value === "superadmin") {
+    if (
+      value === "student" ||
+      value === "faculty" ||
+      value === "warden" ||
+      value === "alumni" ||
+      value === "superadmin"
+    ) {
       return value;
     }
-    throw new UnauthorizedException("LOCAL_LOGIN_ROLE is not a supported role");
+    throw new HttpException("LOCAL_LOGIN_ROLE is not a supported role", HttpStatus.UNAUTHORIZED);
   }
 
   private required(key: string): string {
     const value = this.config.get<string>(key)?.trim();
     if (!value) {
-      throw new UnauthorizedException(`${key} is not configured`);
+      throw new HttpException(`${key} is not configured`, HttpStatus.UNAUTHORIZED);
     }
     return value;
   }

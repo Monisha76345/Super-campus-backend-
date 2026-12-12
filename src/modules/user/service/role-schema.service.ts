@@ -4,18 +4,8 @@ import { Injectable, Logger, OnModuleInit } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Connection, createConnection, RowDataPacket } from "mysql2/promise";
 import { NamespaceDbConfig } from "src/config/database.config";
-
-interface DatabaseConfig {
-  namespaces: string[];
-  getConnectionConfig: (namespace: string) => NamespaceDbConfig;
-}
-
-interface MigrationFile {
-  name: string;
-  statements: string[];
-}
-
-const MIGRATIONS_TABLE = "_schema_migrations";
+import { MIGRATIONS_TABLE } from "../constants/role-schema.constants";
+import type { MigrationFile, RoleSchemaDatabaseConfig } from "../types/role-schema.types";
 
 @Injectable()
 export class RoleSchemaService implements OnModuleInit {
@@ -24,7 +14,7 @@ export class RoleSchemaService implements OnModuleInit {
   constructor(private readonly config: ConfigService) {}
 
   async onModuleInit(): Promise<void> {
-    const database = this.config.get<DatabaseConfig>("database");
+    const database = this.config.get<RoleSchemaDatabaseConfig>("database");
     if (!database?.namespaces?.length) {
       this.logger.warn("NAMESPACES is empty. Schema scripts were not applied.");
       return;

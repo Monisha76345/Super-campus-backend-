@@ -1,15 +1,18 @@
 import { MiddlewareConsumer, Module, NestModule } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
-import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 import { DocumentUploaderModule } from "./common/document-uploader/document-uploader.module";
 import changepayConfig from "./config/changepay.config";
 import databaseConfig from "./config/database.config";
+import { AppConfigModule } from "./config/config.module";
+import { validateEnv } from "./config/env.validation";
 import jwtConfig from "./config/jwt.config";
 import storageConfig from "./config/storage.config";
 import { AuditContextInterceptor } from "./core/audit/audit-context.interceptor";
 import { AuthModule } from "./core/auth/auth.module";
 import { JwtAuthGuard } from "./core/auth/guards/jwt-auth.guard";
 import { RolesGuard } from "./core/auth/guards/roles.guard";
+import { AllExceptionsFilter } from "./core/common/filters/all-exceptions.filter";
 import { DatabaseModule } from "./core/database/database.module";
 import { MailModule } from "./core/mail/mail.module";
 import { RedisModule } from "./core/redis/redis.module";
@@ -30,9 +33,12 @@ import { NotificationModule } from "./modules/notification/notification.module";
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      cache: true,
       envFilePath: [".env.local", ".env"],
+      validate: validateEnv,
       load: [databaseConfig, jwtConfig, storageConfig, changepayConfig],
     }),
+    AppConfigModule,
     TenantModule,
     DatabaseModule,
     RedisModule,
@@ -50,6 +56,7 @@ import { NotificationModule } from "./modules/notification/notification.module";
     FoodModule,
   ],
   providers: [
+    { provide: APP_FILTER, useClass: AllExceptionsFilter },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     { provide: APP_INTERCEPTOR, useClass: AuditContextInterceptor },

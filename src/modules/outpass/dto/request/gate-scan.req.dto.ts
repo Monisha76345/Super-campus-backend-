@@ -6,8 +6,8 @@ export class GateScanReqDto {
     description: "QR code token or outpass ID presented by the student",
     example: "outpass-token-verified-8891",
   })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: "qrToken must be text" })
+  @IsNotEmpty({ message: "qrToken is required" })
   qrToken: string;
 
   @ApiPropertyOptional({
@@ -16,6 +16,6 @@ export class GateScanReqDto {
     example: "EXIT",
   })
   @IsOptional()
-  @IsEnum(["EXIT", "ENTRY"])
+  @IsEnum(["EXIT", "ENTRY"], { message: "scanType must be EXIT or ENTRY" })
   scanType?: "EXIT" | "ENTRY";
 }

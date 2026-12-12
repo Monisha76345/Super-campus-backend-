@@ -1,7 +1,8 @@
-import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from "@nestjs/common";
+import { CanActivate, ExecutionContext, HttpException, HttpStatus, Injectable } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import { JwtPayload } from "../../common/decorators/current-user.decorator";
 import { ROLES_KEY } from "../../common/decorators/roles.decorator";
+import { HttpUserMessage } from "../../common/http/http-messages";
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -18,11 +19,11 @@ export class RolesGuard implements CanActivate {
     const request = context.switchToHttp().getRequest<{ user?: JwtPayload }>();
     const user = request.user;
     if (!user?.roles?.length) {
-      throw new ForbiddenException("Insufficient permissions");
+      throw new HttpException(HttpUserMessage.FORBIDDEN, HttpStatus.FORBIDDEN);
     }
     const allowed = requiredRoles.some((role) => user.roles.includes(role));
     if (!allowed) {
-      throw new ForbiddenException("Insufficient permissions");
+      throw new HttpException(HttpUserMessage.FORBIDDEN, HttpStatus.FORBIDDEN);
     }
     return true;
   }

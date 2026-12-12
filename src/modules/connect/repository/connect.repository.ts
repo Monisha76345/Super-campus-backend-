@@ -8,6 +8,7 @@ import { OpportunityType } from "../entity/enums/opportunity-type.enum";
 import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
 import { UserAccount } from "src/modules/user/entity/user.model";
 import { UserProfile } from "src/modules/user/entity/profile.model";
+import { campusAdminEmail } from "src/core/common/constants/tenant.constants";
 
 export class ConnectRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -298,7 +299,7 @@ export class ConnectRepository {
       fullName: "Placement & Career Cell",
       role: "CAMPUS_ADMIN",
       photoKey: null,
-      email: "campus.admin@nmit.ac.in",
+      email: campusAdminEmail(),
     };
   }
 

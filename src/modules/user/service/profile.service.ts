@@ -1,9 +1,11 @@
 import { randomUUID } from "crypto";
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { BufferedFile } from "src/common/s3-client/file.model";
 import { DocumentUploaderService } from "src/common/document-uploader/services/document-uploader.service";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { DocumentRefType } from "src/modules/document/entity/enums/document-ref-type.enum";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
+import { PROFILE_HANDLE_REGEX } from "../constants/profile.constants";
 import { EducationItemReqDto } from "../dto/request/education-item.req.dto";
 import { ExperienceItemReqDto } from "../dto/request/experience-item.req.dto";
 import { SkillItemReqDto } from "../dto/request/skill-item.req.dto";
@@ -16,167 +18,247 @@ import { UserProfile } from "../entity/profile.model";
 import { EducationItem, ExperienceItem, SkillItem } from "../entity/profile-items";
 import { UserDataService } from "./user-data.service";
 
-const HANDLE = /^[a-z0-9_]{3,40}$/;
-
 @Injectable()
 export class ProfileService {
+  private readonly logger = new Logger(ProfileService.name);
+
   constructor(
     private readonly data: UserDataService,
     private readonly tenantContext: TenantContextService,
     private readonly documents: DocumentUploaderService,
   ) {}
 
-  getMine(userId: string): Promise<ProfileResDto> {
-    return this.withProfile(userId, async (profile, directory) => this.toResponse(profile, directory));
+  async getMine(userId: string): Promise<ProfileResDto> {
+    try {
+      this.logger.debug(`getMine userId=${userId}`);
+      return await this.withProfile(userId, async (profile, directory) => this.toResponse(profile, directory));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ProfileService.getMine userId=${userId}`, "Could not load your profile");
+    }
   }
 
   async updateMine(userId: string, body: UpdateProfileReqDto): Promise<ProfileResDto> {
-    return this.withProfile(userId, async (profile, directory) => {
-      const namespace = this.tenantContext.getTenantId();
-      if (body.firstName !== undefined) {
-        profile.firstName = this.clean(body.firstName);
-      }
-      if (body.lastName !== undefined) {
-        profile.lastName = this.clean(body.lastName);
-      }
-      if (body.handle !== undefined) {
-        profile.handle = await this.takeHandle(namespace, profile.userId, body.handle);
-      }
-      if (body.graduationYear !== undefined) {
-        profile.graduationYear = body.graduationYear;
-      }
-      if (body.visibility !== undefined) {
-        profile.visibility = body.visibility;
-      }
-      if (body.residency !== undefined) {
-        profile.residency = body.residency;
-        directory.isHostelite = body.residency === ResidencyStatus.HOSTEL_RESIDENT;
-      }
-      if (body.bio !== undefined) {
-        profile.bio = this.clean(body.bio);
-      }
-      if (body.department !== undefined) {
-        directory.department = this.clean(body.department);
-      }
-      if (body.batch !== undefined) {
-        directory.batch = this.clean(body.batch);
-      }
-      if (body.usn !== undefined) {
-        directory.usn = this.clean(body.usn) || directory.usn;
-      }
-      if (body.collegeEmail !== undefined) {
-        directory.collegeEmail = this.clean(body.collegeEmail) || directory.collegeEmail;
-      }
-      const fullName = [profile.firstName, profile.lastName].filter(Boolean).join(" ").trim();
-      if (fullName) {
-        directory.fullName = fullName;
-      }
-      profile.updatedBy = userId;
-      directory.updatedBy = userId;
-      const saved = await this.data.transaction(namespace, async (repo) => {
-        const next = await repo.saveProfile(profile);
-        await repo.saveDirectory(directory);
-        return next;
+    try {
+      this.logger.debug(`updateMine userId=${userId}`);
+      return await this.withProfile(userId, async (profile, directory) => {
+        const namespace = this.tenantContext.getTenantId();
+        if (body.firstName !== undefined) {
+          profile.firstName = this.clean(body.firstName);
+        }
+        if (body.lastName !== undefined) {
+          profile.lastName = this.clean(body.lastName);
+        }
+        if (body.handle !== undefined) {
+          profile.handle = await this.takeHandle(namespace, profile.userId, body.handle);
+        }
+        if (body.graduationYear !== undefined) {
+          profile.graduationYear = body.graduationYear;
+        }
+        if (body.visibility !== undefined) {
+          profile.visibility = body.visibility;
+        }
+        if (body.residency !== undefined) {
+          profile.residency = body.residency;
+          directory.isHostelite = body.residency === ResidencyStatus.HOSTEL_RESIDENT;
+        }
+        if (body.bio !== undefined) {
+          profile.bio = this.clean(body.bio);
+        }
+        if (body.department !== undefined) {
+          directory.department = this.clean(body.department);
+        }
+        if (body.batch !== undefined) {
+          directory.batch = this.clean(body.batch);
+        }
+        if (body.usn !== undefined) {
+          directory.usn = this.clean(body.usn) || directory.usn;
+        }
+        if (body.collegeEmail !== undefined) {
+          directory.collegeEmail = this.clean(body.collegeEmail) || directory.collegeEmail;
+        }
+        const fullName = [profile.firstName, profile.lastName].filter(Boolean).join(" ").trim();
+        if (fullName) {
+          directory.fullName = fullName;
+        }
+        profile.updatedBy = userId;
+        directory.updatedBy = userId;
+        const saved = await this.data.transaction(namespace, async (repo) => {
+          const next = await repo.saveProfile(profile);
+          await repo.saveDirectory(directory);
+          return next;
+        });
+        return this.toResponse(saved, directory);
       });
-      return this.toResponse(saved, directory);
-    });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ProfileService.updateMine userId=${userId}`, "Could not update your profile");
+    }
   }
 
   async uploadPhoto(userId: string, file: BufferedFile): Promise<ProfileResDto> {
-    if (!file?.buffer?.length) {
-      throw new BadRequestException("A photo is required");
-    }
-    if (!file.mimetype?.startsWith("image/")) {
-      throw new BadRequestException("Upload an image");
-    }
-    return this.withProfile(userId, async (profile, directory) => {
-      const namespace = this.tenantContext.getTenantId();
-      const uploaded = await this.documents.uploadFile(namespace, file, {
-        entityType: "profile",
-        entityId: profile.id,
-        refType: DocumentRefType.USER,
-        refId: userId,
-      });
-      profile.photoDocumentId = uploaded.documentId;
-      profile.photoKey = uploaded.key;
-      profile.updatedBy = userId;
-      const saved = await this.data.saveProfile(namespace, profile);
-      return this.toResponse(saved, directory);
-    });
-  }
-
-  addEducation(userId: string, body: EducationItemReqDto): Promise<ProfileResDto> {
-    return this.mutateList<EducationItem>(userId, "education", (items) => {
-      items.push({
-        id: randomUUID(),
-        school: body.school.trim(),
-        degree: body.degree.trim(),
-        startDate: body.startDate ?? null,
-        endDate: body.endDate ?? null,
-        visibility: body.visibility ?? ProfileVisibility.CAMPUS,
-      });
-    });
-  }
-
-  updateEducation(userId: string, itemId: string, body: EducationItemReqDto): Promise<ProfileResDto> {
-    return this.mutateList<EducationItem>(userId, "education", (items) => {
-      const item = this.requireItem(items, itemId);
-      item.school = body.school.trim();
-      item.degree = body.degree.trim();
-      item.startDate = body.startDate ?? null;
-      item.endDate = body.endDate ?? null;
-      item.visibility = body.visibility ?? item.visibility;
-    });
-  }
-
-  removeEducation(userId: string, itemId: string): Promise<ProfileResDto> {
-    return this.mutateList<EducationItem>(userId, "education", (items) => this.dropItem(items, itemId));
-  }
-
-  addExperience(userId: string, body: ExperienceItemReqDto): Promise<ProfileResDto> {
-    return this.mutateList<ExperienceItem>(userId, "experience", (items) => {
-      const current = Boolean(body.current);
-      items.push({
-        id: randomUUID(),
-        employer: body.employer.trim(),
-        title: body.title.trim(),
-        startDate: body.startDate ?? null,
-        endDate: current ? null : body.endDate ?? null,
-        current,
-        visibility: body.visibility ?? ProfileVisibility.CAMPUS,
-      });
-    });
-  }
-
-  updateExperience(userId: string, itemId: string, body: ExperienceItemReqDto): Promise<ProfileResDto> {
-    return this.mutateList<ExperienceItem>(userId, "experience", (items) => {
-      const item = this.requireItem(items, itemId);
-      const current = body.current ?? item.current;
-      item.employer = body.employer.trim();
-      item.title = body.title.trim();
-      item.startDate = body.startDate ?? null;
-      item.endDate = current ? null : body.endDate ?? null;
-      item.current = current;
-      item.visibility = body.visibility ?? item.visibility;
-    });
-  }
-
-  removeExperience(userId: string, itemId: string): Promise<ProfileResDto> {
-    return this.mutateList<ExperienceItem>(userId, "experience", (items) => this.dropItem(items, itemId));
-  }
-
-  addSkill(userId: string, body: SkillItemReqDto): Promise<ProfileResDto> {
-    return this.mutateList<SkillItem>(userId, "skills", (items) => {
-      const name = body.name.trim();
-      if (items.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
-        throw new ConflictException("That skill is already on your profile");
+    try {
+      this.logger.debug(`uploadPhoto userId=${userId}`);
+      if (!file?.buffer?.length) {
+        throw new HttpException("A photo is required", HttpStatus.BAD_REQUEST);
       }
-      items.push({ id: randomUUID(), name });
-    });
+      if (!file.mimetype?.startsWith("image/")) {
+        throw new HttpException("Upload an image", HttpStatus.BAD_REQUEST);
+      }
+      return await this.withProfile(userId, async (profile, directory) => {
+        const namespace = this.tenantContext.getTenantId();
+        const uploaded = await this.documents.uploadFile(namespace, file, {
+          entityType: "profile",
+          entityId: profile.id,
+          refType: DocumentRefType.USER,
+          refId: userId,
+        });
+        profile.photoDocumentId = uploaded.documentId;
+        profile.photoKey = uploaded.key;
+        profile.updatedBy = userId;
+        const saved = await this.data.saveProfile(namespace, profile);
+        return this.toResponse(saved, directory);
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ProfileService.uploadPhoto userId=${userId}`, "Could not upload your photo");
+    }
   }
 
-  removeSkill(userId: string, itemId: string): Promise<ProfileResDto> {
-    return this.mutateList<SkillItem>(userId, "skills", (items) => this.dropItem(items, itemId));
+  async addEducation(userId: string, body: EducationItemReqDto): Promise<ProfileResDto> {
+    try {
+      this.logger.debug(`addEducation userId=${userId}`);
+      return await this.mutateList<EducationItem>(userId, "education", (items) => {
+        items.push({
+          id: randomUUID(),
+          school: body.school.trim(),
+          degree: body.degree.trim(),
+          startDate: body.startDate ?? null,
+          endDate: body.endDate ?? null,
+          visibility: body.visibility ?? ProfileVisibility.CAMPUS,
+        });
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ProfileService.addEducation userId=${userId}`, "Could not add education");
+    }
+  }
+
+  async updateEducation(userId: string, itemId: string, body: EducationItemReqDto): Promise<ProfileResDto> {
+    try {
+      this.logger.debug(`updateEducation userId=${userId} itemId=${itemId}`);
+      return await this.mutateList<EducationItem>(userId, "education", (items) => {
+        const item = this.requireItem(items, itemId);
+        item.school = body.school.trim();
+        item.degree = body.degree.trim();
+        item.startDate = body.startDate ?? null;
+        item.endDate = body.endDate ?? null;
+        item.visibility = body.visibility ?? item.visibility;
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ProfileService.updateEducation userId=${userId} itemId=${itemId}`,
+        "Could not update education",
+      );
+    }
+  }
+
+  async removeEducation(userId: string, itemId: string): Promise<ProfileResDto> {
+    try {
+      this.logger.debug(`removeEducation userId=${userId} itemId=${itemId}`);
+      return await this.mutateList<EducationItem>(userId, "education", (items) => this.dropItem(items, itemId));
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ProfileService.removeEducation userId=${userId} itemId=${itemId}`,
+        "Could not remove education",
+      );
+    }
+  }
+
+  async addExperience(userId: string, body: ExperienceItemReqDto): Promise<ProfileResDto> {
+    try {
+      this.logger.debug(`addExperience userId=${userId}`);
+      return await this.mutateList<ExperienceItem>(userId, "experience", (items) => {
+        const current = Boolean(body.current);
+        items.push({
+          id: randomUUID(),
+          employer: body.employer.trim(),
+          title: body.title.trim(),
+          startDate: body.startDate ?? null,
+          endDate: current ? null : body.endDate ?? null,
+          current,
+          visibility: body.visibility ?? ProfileVisibility.CAMPUS,
+        });
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ProfileService.addExperience userId=${userId}`, "Could not add experience");
+    }
+  }
+
+  async updateExperience(userId: string, itemId: string, body: ExperienceItemReqDto): Promise<ProfileResDto> {
+    try {
+      this.logger.debug(`updateExperience userId=${userId} itemId=${itemId}`);
+      return await this.mutateList<ExperienceItem>(userId, "experience", (items) => {
+        const item = this.requireItem(items, itemId);
+        const current = body.current ?? item.current;
+        item.employer = body.employer.trim();
+        item.title = body.title.trim();
+        item.startDate = body.startDate ?? null;
+        item.endDate = current ? null : body.endDate ?? null;
+        item.current = current;
+        item.visibility = body.visibility ?? item.visibility;
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ProfileService.updateExperience userId=${userId} itemId=${itemId}`,
+        "Could not update experience",
+      );
+    }
+  }
+
+  async removeExperience(userId: string, itemId: string): Promise<ProfileResDto> {
+    try {
+      this.logger.debug(`removeExperience userId=${userId} itemId=${itemId}`);
+      return await this.mutateList<ExperienceItem>(userId, "experience", (items) => this.dropItem(items, itemId));
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ProfileService.removeExperience userId=${userId} itemId=${itemId}`,
+        "Could not remove experience",
+      );
+    }
+  }
+
+  async addSkill(userId: string, body: SkillItemReqDto): Promise<ProfileResDto> {
+    try {
+      this.logger.debug(`addSkill userId=${userId}`);
+      return await this.mutateList<SkillItem>(userId, "skills", (items) => {
+        const name = body.name.trim();
+        if (items.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+          throw new HttpException("That skill is already on your profile", HttpStatus.CONFLICT);
+        }
+        items.push({ id: randomUUID(), name });
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ProfileService.addSkill userId=${userId}`, "Could not add skill");
+    }
+  }
+
+  async removeSkill(userId: string, itemId: string): Promise<ProfileResDto> {
+    try {
+      this.logger.debug(`removeSkill userId=${userId} itemId=${itemId}`);
+      return await this.mutateList<SkillItem>(userId, "skills", (items) => this.dropItem(items, itemId));
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ProfileService.removeSkill userId=${userId} itemId=${itemId}`,
+        "Could not remove skill",
+      );
+    }
   }
 
   private async mutateList<T extends EducationItem | ExperienceItem | SkillItem>(
@@ -207,11 +289,11 @@ export class ProfileService {
     const namespace = this.tenantContext.getTenantId();
     const user = await this.data.findUserById(namespace, userId);
     if (!user) {
-      throw new NotFoundException("No campus account was found for this login");
+      throw new HttpException("No campus account was found for this login", HttpStatus.NOT_FOUND);
     }
     const directory = await this.data.findDirectoryById(namespace, user.directoryId);
     if (!directory) {
-      throw new NotFoundException("No campus directory row was found for this login");
+      throw new HttpException("No campus directory row was found for this login", HttpStatus.NOT_FOUND);
     }
     const profile = (await this.data.findProfileByUserId(namespace, userId)) ?? (await this.createProfile(namespace, userId, directory));
     return work(profile, directory);
@@ -257,7 +339,7 @@ export class ProfileService {
     try {
       return await this.takeHandle(namespace, userId, raw);
     } catch (error) {
-      if (!(error instanceof ConflictException)) {
+      if (!(error instanceof HttpException) || error.getStatus() !== HttpStatus.CONFLICT) {
         throw error;
       }
       return this.takeHandle(namespace, userId, `${raw.slice(0, 34)}_${randomUUID().slice(0, 4)}`);
@@ -266,12 +348,12 @@ export class ProfileService {
 
   private async takeHandle(namespace: string, userId: string, raw: string): Promise<string> {
     const handle = raw.trim().toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
-    if (!HANDLE.test(handle)) {
-      throw new BadRequestException("Handle must be 3 to 40 letters, numbers, or underscores");
+    if (!PROFILE_HANDLE_REGEX.test(handle)) {
+      throw new HttpException("Handle must be 3 to 40 letters, numbers, or underscores", HttpStatus.BAD_REQUEST);
     }
     const taken = await this.data.findProfileByHandle(namespace, handle);
     if (taken && taken.userId !== userId) {
-      throw new ConflictException("That handle is already used on this campus");
+      throw new HttpException("That handle is already used on this campus", HttpStatus.CONFLICT);
     }
     return handle;
   }
@@ -314,7 +396,7 @@ export class ProfileService {
   private requireItem<T extends { id: string }>(items: T[], itemId: string): T {
     const item = items.find((entry) => entry.id === itemId);
     if (!item) {
-      throw new NotFoundException("That item is not on your profile");
+      throw new HttpException("That item is not on your profile", HttpStatus.NOT_FOUND);
     }
     return item;
   }
@@ -322,7 +404,7 @@ export class ProfileService {
   private dropItem<T extends { id: string }>(items: T[], itemId: string): void {
     const index = items.findIndex((entry) => entry.id === itemId);
     if (index < 0) {
-      throw new NotFoundException("That item is not on your profile");
+      throw new HttpException("That item is not on your profile", HttpStatus.NOT_FOUND);
     }
     items.splice(index, 1);
   }

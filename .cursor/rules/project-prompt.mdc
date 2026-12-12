@@ -16,6 +16,7 @@ Use it for:
 - **Principles**: Clean Architecture, separation of concerns, one database per campus, field-level audit, transaction handling, RBAC
 - **Layering**: Controller → Service → **DataService** → Repository (repositories only via module data services; no direct repository from controllers)
 - **Deletes**: Prefer **soft delete** (`deletedAt` / `deletedBy`); stamp actor via `getAuditContext()`; GET/list must exclude deleted rows; tables without those columns may use **status** (see prompt)
-- **Scope**: This repo is scaffold-only until a feature is requested. Do not add application code unless the task asks for it.
+- **Discipline**: Sibling rules in this folder (coding standards, no types in services, no queries in loops, migrations ask-first, API/data-access) add Ticketor-style quality. They must not override DataService layering or multi-campus rules in the prompt.
+- **Scope**: Do not add unrelated application code unless the task asks for it. Prefer small, behavior-preserving changes.
 
 When making changes, align with the full specification in `prompt/prompt.txt` and `docs/PROJECT_GUIDE.md`.

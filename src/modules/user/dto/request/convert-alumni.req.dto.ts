@@ -4,6 +4,6 @@ import { IsEmail, IsOptional } from "class-validator";
 export class ConvertAlumniReqDto {
   @ApiPropertyOptional({ example: "asha@gmail.com" })
   @IsOptional()
-  @IsEmail()
+  @IsEmail({}, { message: "personalEmail must be a valid email address" })
   personalEmail?: string;
 }

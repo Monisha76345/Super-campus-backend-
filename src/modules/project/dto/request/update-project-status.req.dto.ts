@@ -4,7 +4,7 @@ import { ProjectStatus } from "../../entity/enums/project-status.enum";
 
 export class UpdateProjectStatusReqDto {
   @ApiProperty({ enum: ProjectStatus, example: ProjectStatus.ACTIVE })
-  @IsNotEmpty()
-  @IsEnum(ProjectStatus)
+  @IsNotEmpty({ message: "status is required" })
+  @IsEnum(ProjectStatus, { message: "status must be a valid project status" })
   status: ProjectStatus;
 }

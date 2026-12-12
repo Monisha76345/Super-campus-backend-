@@ -1,7 +1,9 @@
 import { BadRequestException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 
-/** Campus mail domain, for example nmit → nmit.ac.in. */
+import { emailDomainForTenant } from "src/core/common/constants/tenant.constants";
+
+/** Campus mail domain from `{TENANT}_EMAIL_DOMAIN` or `DEFAULT_EMAIL_DOMAIN`. */
 export function collegeEmailDomain(config: ConfigService, tenantId: string): string {
   const configured = config
     .get<string>(`${tenantId.toUpperCase()}_EMAIL_DOMAIN`)
@@ -11,8 +13,13 @@ export function collegeEmailDomain(config: ConfigService, tenantId: string): str
   if (configured) {
     return configured;
   }
-  if (tenantId.toLowerCase() === "nmit") {
-    return "nmit.ac.in";
+  const fromEnv = emailDomainForTenant(tenantId);
+  if (fromEnv) {
+    return fromEnv;
+  }
+  const defaultDomain = config.get<string>("DEFAULT_EMAIL_DOMAIN")?.trim().toLowerCase().replace(/^@/, "");
+  if (defaultDomain) {
+    return defaultDomain;
   }
   throw new BadRequestException(`College email domain is not configured for ${tenantId}`);
 }

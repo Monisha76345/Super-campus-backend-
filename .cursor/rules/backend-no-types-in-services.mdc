@@ -1,0 +1,51 @@
+---
+description: STRICT — never declare types, constants, or enums inside service files
+globs: "**/service/**/*.ts"
+alwaysApply: true
+---
+
+# No types / constants / enums in services
+
+Service and data-service files contain **logic only**. Declaring `type`, `interface`, `enum`, or module-level `const` in `*.service.ts` / `*-data.service.ts` is forbidden.
+
+## Required locations
+
+| Kind | Put it here |
+|---|---|
+| `type` / `interface` | `<module>/types/<module>.types.ts` |
+| `enum` | `<module>/enum/<module>.enums.ts` |
+| Constants / default objects | `<module>/constants/<module>.constants.ts` |
+| Pure transforms | `<module>/helpers/*.helper.ts` or `mapper/` |
+
+## Wrong
+
+```ts
+// ❌ connect.service.ts
+type EventScope = { campusId: string; userId: string };
+const LIST_LIMIT = 20;
+enum Mode { A = 'A' }
+
+@Injectable()
+export class ConnectService { /* ... */ }
+```
+
+## Right
+
+```ts
+// types/connect.types.ts
+export type EventScope = { campusId: string; userId: string };
+
+// constants/connect.constants.ts
+export const LIST_LIMIT = 20;
+
+// connect.service.ts
+import { LIST_LIMIT } from '../constants/connect.constants';
+import type { EventScope } from '../types/connect.types';
+```
+
+## Hard rules
+
+- Do not export types from a service for other modules. Export from `types/`.
+- Do not leave file-local `type` aliases at the top of a service.
+- Props-like input shapes for private methods still belong in `types/`.
+- When touching a service that still has inline types/constants/enums, **move them in the same change** before adding logic — without changing behavior.

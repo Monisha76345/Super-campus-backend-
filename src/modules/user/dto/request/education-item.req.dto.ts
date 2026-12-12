@@ -4,27 +4,27 @@ import { ProfileVisibility } from "../../entity/enums/profile-visibility.enum";
 
 export class EducationItemReqDto {
   @ApiProperty({ example: "NMIT" })
-  @IsString()
-  @MaxLength(120)
+  @IsString({ message: "school must be text" })
+  @MaxLength(120, { message: "school must be at most 120 characters" })
   school: string;
 
   @ApiProperty({ example: "B.E. Artificial Intelligence" })
-  @IsString()
-  @MaxLength(120)
+  @IsString({ message: "degree must be text" })
+  @MaxLength(120, { message: "degree must be at most 120 characters" })
   degree: string;
 
   @ApiPropertyOptional({ example: "2022-08-01" })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({}, { message: "startDate must be a valid date" })
   startDate?: string;
 
   @ApiPropertyOptional({ example: "2026-06-01" })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({}, { message: "endDate must be a valid date" })
   endDate?: string;
 
   @ApiPropertyOptional({ enum: ProfileVisibility })
   @IsOptional()
-  @IsEnum(ProfileVisibility)
+  @IsEnum(ProfileVisibility, { message: "visibility must be a valid profile visibility option" })
   visibility?: ProfileVisibility;
 }

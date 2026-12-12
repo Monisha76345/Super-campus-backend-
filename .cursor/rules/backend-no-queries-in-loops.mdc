@@ -1,0 +1,29 @@
+---
+description: No database reads or writes inside loops; use batch saves, bulk updates, and IN queries
+globs: src/**/*.ts
+alwaysApply: false
+---
+
+# No database queries in loops
+
+Never call the database (repository methods, `manager.*`, `QueryBuilder`, `dataSource.query`, DataService methods that hit DB, or any service that queries) once per item inside a loop. Includes `for`, `for ... of`, `while`, `forEach`, and `map` with `await` inside.
+
+## Use one query instead
+
+- **Insert many rows:** build entities and save the array once.
+- **Update many rows to different values:** one bulk/CASE update in a named repository method.
+- **Read many rows:** one `find` with `In(ids)`, then look up in memory with a `Map`.
+- **Update many rows to the same value:** one `update({ id: In(ids) }, { ... })`.
+
+## What is not allowed
+
+- Not inside a loop, even inside a transaction.
+- Not `Promise.all` over repository/DataService calls as a workaround — that still issues N queries.
+
+## If a loop seems required
+
+Prefer batch save, `IN` query, or CASE update. If you still think a per-item query is needed, **stop and ask the user** before writing it.
+
+## Not covered
+
+- Loops over in-memory data, HTTP to other services, and pure transforms are fine.

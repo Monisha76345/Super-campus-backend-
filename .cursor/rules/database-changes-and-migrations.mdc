@@ -1,0 +1,31 @@
+---
+description: Ask before any schema change; schema changes go through tracked SQL migrations
+alwaysApply: true
+---
+
+# Database Changes & Migrations
+
+## 1. Ask first — never change the schema without approval
+
+Before writing or running anything that does `CREATE TABLE`, `ALTER TABLE`, `DROP`, `RENAME`, `TRUNCATE`, or changes an entity's columns/relations, **stop and ask the user**. Include:
+
+- What will change (tables, columns, types, indexes, constraints)
+- Why it is needed
+- Impact on existing data (data loss? backfill? nullable vs default?)
+- The proposed SQL (`up` and how to reverse it)
+
+Only implement after explicit confirmation. This includes editing `*.model.ts` entities in ways that alter the schema.
+
+## 2. Every schema change is a tracked migration
+
+- SQL migrations live under `scripts/migrations/` (numbered files such as `022-….sql`).
+- Apply migrations to the relevant campus databases (multi-campus). Do not assume a single DB.
+- Never rely on TypeORM `synchronize` for real schema changes.
+- Never edit a migration that has already been applied to shared/dev DBs; add a new numbered file.
+- Entity columns must match real tables. Do not invent columns in code without a matching migration (`prompt/prompt.txt`).
+
+## 3. Soft delete / audit columns
+
+- Prefer soft delete when the table supports it (`deletedAt` / `deletedBy`).
+- Do not add soft-delete or audit columns to an entity unless the table has them (or a new migration adds them after approval).
+- Use the correct base model from `src/core/models/` for the columns that actually exist.

@@ -56,13 +56,8 @@ export class ConnectController {
     @CurrentUser() user: JwtPayload,
     @Body() body: CreateClubReqDto,
   ): Promise<ApiResponseDto<CampusClubResDto>> {
-    try {
-      const club = await this.connectService.createClub(user.sub, body);
-      return ApiResponseDto.success(club, "Club created successfully");
-    } catch (err: any) {
-      console.error("CREATE CLUB ERROR:", err);
-      throw err;
-    }
+    const club = await this.connectService.createClub(user.sub, body);
+    return ApiResponseDto.success(club, "Club created successfully");
   }
 
   @Get("clubs/:id")

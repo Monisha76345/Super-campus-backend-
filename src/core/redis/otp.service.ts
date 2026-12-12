@@ -1,29 +1,8 @@
 import { randomBytes, randomInt } from "crypto";
 import { Injectable } from "@nestjs/common";
+import { MAX_ATTEMPTS, OTP_TTL_SECONDS, TOKEN_TTL_SECONDS } from "./constants/otp.constants";
+import type { ActivationClaim, OtpRecord, PasswordResetClaim } from "./types/otp.types";
 import { RedisService } from "./redis.service";
-
-const OTP_TTL_SECONDS = 300;
-const TOKEN_TTL_SECONDS = 900;
-const MAX_ATTEMPTS = 5;
-
-interface OtpRecord {
-  otp: string;
-  attempts: number;
-  personalEmail?: string;
-}
-
-export interface ActivationClaim {
-  tenantId: string;
-  directoryId: string;
-  email: string;
-}
-
-export interface PasswordResetClaim {
-  tenantId: string;
-  userId: string;
-  directoryId: string;
-  email: string;
-}
 
 @Injectable()
 export class OtpService {

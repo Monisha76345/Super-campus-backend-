@@ -4,32 +4,32 @@ import { ProfileVisibility } from "../../entity/enums/profile-visibility.enum";
 
 export class ExperienceItemReqDto {
   @ApiProperty({ example: "Campus Lab" })
-  @IsString()
-  @MaxLength(120)
+  @IsString({ message: "employer must be text" })
+  @MaxLength(120, { message: "employer must be at most 120 characters" })
   employer: string;
 
   @ApiProperty({ example: "Intern" })
-  @IsString()
-  @MaxLength(120)
+  @IsString({ message: "title must be text" })
+  @MaxLength(120, { message: "title must be at most 120 characters" })
   title: string;
 
   @ApiPropertyOptional({ example: "2025-06-01" })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({}, { message: "startDate must be a valid date" })
   startDate?: string;
 
   @ApiPropertyOptional({ example: "2025-08-01" })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({}, { message: "endDate must be a valid date" })
   endDate?: string;
 
   @ApiPropertyOptional({ example: false })
   @IsOptional()
-  @IsBoolean()
+  @IsBoolean({ message: "current must be true or false" })
   current?: boolean;
 
   @ApiPropertyOptional({ enum: ProfileVisibility })
   @IsOptional()
-  @IsEnum(ProfileVisibility)
+  @IsEnum(ProfileVisibility, { message: "visibility must be a valid profile visibility option" })
   visibility?: ProfileVisibility;
 }
