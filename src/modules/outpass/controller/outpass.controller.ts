@@ -8,6 +8,7 @@ import { CreateOutpassReqDto } from "../dto/request/create-outpass.req.dto";
 import { GateScanReqDto } from "../dto/request/gate-scan.req.dto";
 import { UpdateOutpassStatusReqDto } from "../dto/request/update-outpass-status.req.dto";
 import { GateScanResDto } from "../dto/response/gate-scan.res.dto";
+import { OutpassPrefillResDto } from "../dto/response/outpass-prefill.res.dto";
 import { OutpassResDto } from "../dto/response/outpass.res.dto";
 import { OutpassService } from "../service/outpass.service";
 
@@ -16,6 +17,16 @@ import { OutpassService } from "../service/outpass.service";
 @Controller("outpass")
 export class OutpassController {
   constructor(private readonly outpassService: OutpassService) {}
+
+  @Get("prefill")
+  @Roles(ROLES.STUDENT)
+  @ApiOperation({
+    summary: "Prefill outpass form fields from campus directory (parent phone, hostelite status)",
+  })
+  async getPrefill(@CurrentUser() user: JwtPayload): Promise<ApiResponseDto<OutpassPrefillResDto>> {
+    const data = await this.outpassService.getPrefill(user.sub);
+    return ApiResponseDto.success(data, "Success");
+  }
 
   @Post()
   @Roles(ROLES.STUDENT)

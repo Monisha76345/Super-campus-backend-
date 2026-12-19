@@ -51,9 +51,8 @@ export class ConnectService {
     return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
   }
 
-  async getEvents(): Promise<CampusEventResDto[]> {
-    const list = await this.data.findEvents(this.namespace);
-    return list.map((e) => ({
+  private toEventDto(e: CampusEvent): CampusEventResDto {
+    return {
       id: e.id,
       title: e.title,
       description: e.description,
@@ -63,11 +62,17 @@ export class ConnectService {
       capacity: e.capacity,
       registeredCount: e.registeredCount,
       bannerKey: e.bannerKey,
+      bannerUrl: null,
       status: e.status,
       formattedDate: this.formatDate(e.startsAt),
       formattedTime: `${this.formatTime(e.startsAt)} - ${this.formatTime(e.endsAt)}`,
       createdBy: e.createdBy,
-    }));
+    };
+  }
+
+  async getEvents(): Promise<CampusEventResDto[]> {
+    const list = await this.data.findEvents(this.namespace);
+    return list.map((e) => this.toEventDto(e));
   }
 
   async createEvent(userId: string, body: CreateEventReqDto): Promise<CampusEventResDto> {
@@ -93,27 +98,12 @@ export class ConnectService {
     event.endsAt = endDate;
     event.capacity = body.capacity ?? null;
     event.registeredCount = 0;
-    event.bannerKey = null;
+    event.bannerKey = body.bannerKey?.trim() || null;
     event.status = EventStatus.UPCOMING;
     event.createdBy = userId;
 
     const saved = await this.data.createEvent(this.namespace, event);
-
-    return {
-      id: saved.id,
-      title: saved.title,
-      description: saved.description,
-      venue: saved.venue,
-      startsAt: new Date(saved.startsAt).toISOString(),
-      endsAt: new Date(saved.endsAt).toISOString(),
-      capacity: saved.capacity,
-      registeredCount: saved.registeredCount,
-      bannerKey: saved.bannerKey,
-      status: saved.status,
-      formattedDate: this.formatDate(saved.startsAt),
-      formattedTime: `${this.formatTime(saved.startsAt)} - ${this.formatTime(saved.endsAt)}`,
-      createdBy: saved.createdBy,
-    };
+    return this.toEventDto(saved);
   }
 
   async getClubs(userId?: string): Promise<CampusClubResDto[]> {

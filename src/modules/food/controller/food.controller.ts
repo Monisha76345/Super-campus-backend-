@@ -3,15 +3,19 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Patch,
   Post,
   Put,
   Query,
+  Res,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiTags } from "@nestjs/swagger";
+import type { Response } from "express";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { Public } from "src/core/common/decorators/public.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
 import { CreateFoodAddressReqDto, UpdateFoodAddressReqDto } from "../dto/request/create-address.req.dto";
 import { CreateFoodOrderReqDto } from "../dto/request/create-food-order.req.dto";
@@ -217,8 +221,32 @@ export class FoodController {
     return ApiResponseDto.success(data, "Razorpay params retrieved");
   }
 
+  @Post("orders/:orderId/razorpay/session")
+  @ApiOperation({
+    summary: "Create a short-lived Razorpay Checkout session URL for the mobile WebBrowser flow",
+  })
+  async createRazorpaySession(
+    @CurrentUser() user: JwtPayload,
+    @Param("orderId") orderId: string,
+  ) {
+    const data = await this.foodService.createRazorpayCheckoutSession(user.sub, orderId);
+    return ApiResponseDto.success(data, "Razorpay checkout session created");
+  }
+
+  @Public()
+  @Get("public/razorpay-checkout/:ticket")
+  @ApiOperation({ summary: "Hosted Razorpay Checkout page (ticket from razorpay/session)" })
+  @Header("Content-Type", "text/html; charset=utf-8")
+  @Header("Cache-Control", "no-store")
+  async razorpayCheckoutPage(@Param("ticket") ticket: string, @Res() res: Response) {
+    const html = await this.foodService.renderRazorpayCheckoutHtml(ticket);
+    res.type("html").send(html);
+  }
+
   @Post("orders/:orderId/payment")
-  @ApiOperation({ summary: "Claim COD payment for an unpaid order" })
+  @ApiOperation({
+    summary: "Claim COD payment for an unpaid order (legacy; prefer Razorpay gateway checkout)",
+  })
   async claimCod(@CurrentUser() user: JwtPayload, @Param("orderId") orderId: string) {
     const data = await this.foodService.claimCodPayment(user.sub, orderId);
     return ApiResponseDto.success(data, "COD payment claimed");

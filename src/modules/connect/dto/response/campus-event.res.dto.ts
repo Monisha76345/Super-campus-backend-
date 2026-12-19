@@ -29,6 +29,12 @@ export class CampusEventResDto {
   @ApiProperty({ nullable: true })
   bannerKey: string | null;
 
+  @ApiProperty({
+    nullable: true,
+    description: "Resolved preview URL for the event poster when bannerKey is set",
+  })
+  bannerUrl: string | null;
+
   @ApiProperty({ enum: EventStatus })
   status: EventStatus;
 

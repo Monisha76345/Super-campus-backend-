@@ -100,4 +100,76 @@ export class UserRepository {
       .getRawMany<{ id: string }>();
     return rows.map((r) => r.id);
   }
+
+  async softDeleteUserAccount(user: UserAccount): Promise<void> {
+    await this.manager.getRepository(UserAccount).softRemove(user);
+  }
+
+  async softDeleteProfile(profile: UserProfile): Promise<void> {
+    await this.manager.getRepository(UserProfile).softRemove(profile);
+  }
+
+  /** Soft-delete push tokens for this user (device_token table in campus DB). */
+  async softDeleteDeviceTokensForUser(userId: string): Promise<void> {
+    await this.manager.query(
+      `UPDATE device_token
+       SET deletedAt = CURRENT_TIMESTAMP(6), deletedBy = ?
+       WHERE userId = ? AND deletedAt IS NULL`,
+      [userId, userId],
+    );
+  }
+
+  findUsersDueForHardDelete(cutoff: Date): Promise<UserAccount[]> {
+    return this.manager
+      .getRepository(UserAccount)
+      .createQueryBuilder("u")
+      .withDeleted()
+      .where("u.deletedAt IS NOT NULL")
+      .andWhere("u.deletedAt <= :cutoff", { cutoff })
+      .getMany();
+  }
+
+  async hardDeleteProfileByUserId(userId: string): Promise<void> {
+    await this.manager
+      .getRepository(UserProfile)
+      .createQueryBuilder()
+      .delete()
+      .where("userId = :userId", { userId })
+      .execute();
+  }
+
+  async hardDeleteDeviceTokensForUser(userId: string): Promise<void> {
+    await this.manager.query(`DELETE FROM device_token WHERE userId = ?`, [userId]);
+  }
+
+  async hardDeleteNotificationPrefsForUser(userId: string): Promise<void> {
+    await this.manager.query(`DELETE FROM notification_preference WHERE userId = ?`, [userId]);
+  }
+
+  async hardDeleteNotificationsForUser(userId: string): Promise<void> {
+    await this.manager.query(`DELETE FROM notification WHERE userId = ?`, [userId]);
+  }
+
+  async hardDeleteUserAccount(userId: string): Promise<void> {
+    await this.manager
+      .getRepository(UserAccount)
+      .createQueryBuilder()
+      .delete()
+      .where("id = :userId", { userId })
+      .execute();
+  }
+
+  /**
+   * Unlink login from the college directory without erasing the institutional row.
+   * Outpass / admin records that reference this person stay intact.
+   */
+  async unlinkDirectoryUser(userId: string): Promise<void> {
+    await this.manager
+      .getRepository(CampusDirectory)
+      .createQueryBuilder()
+      .update(CampusDirectory)
+      .set({ userId: null, status: DirectoryStatus.DISABLED })
+      .where("userId = :userId", { userId })
+      .execute();
+  }
 }

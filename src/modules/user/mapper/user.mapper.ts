@@ -14,6 +14,7 @@ export class UserMapper {
       fullName: row.fullName,
       collegeEmail: row.collegeEmail,
       mobile: row.mobile ?? null,
+      parentPhone: row.parentPhone ?? null,
       role: row.role,
       isHostelite: row.isHostelite,
       status: row.status,

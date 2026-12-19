@@ -1,6 +1,7 @@
 import { MiddlewareConsumer, Module, NestModule } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
+import { ScheduleModule } from "@nestjs/schedule";
 import { DocumentUploaderModule } from "./common/document-uploader/document-uploader.module";
 import changepayConfig from "./config/changepay.config";
 import databaseConfig from "./config/database.config";
@@ -24,6 +25,7 @@ import { ConnectModule } from "./modules/connect/connect.module";
 import { CommunityModule } from "./modules/community/community.module";
 import { SportsModule } from "./modules/sports/sports.module";
 import { FoodModule } from "./modules/food/food.module";
+import { StoreModule } from "./modules/store/store.module";
 import { NotificationModule } from "./modules/notification/notification.module";
 
 @Module({
@@ -33,6 +35,7 @@ import { NotificationModule } from "./modules/notification/notification.module";
       envFilePath: [".env.local", ".env"],
       load: [databaseConfig, jwtConfig, storageConfig, changepayConfig],
     }),
+    ScheduleModule.forRoot(),
     TenantModule,
     DatabaseModule,
     RedisModule,
@@ -48,6 +51,7 @@ import { NotificationModule } from "./modules/notification/notification.module";
     CommunityModule,
     SportsModule,
     FoodModule,
+    StoreModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
