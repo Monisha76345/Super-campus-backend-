@@ -2,12 +2,13 @@ import {
   Body,
   Controller,
   Get,
+  HttpStatus,
   Param,
   Patch,
   Post,
   Query,
 } from "@nestjs/common";
-import { ApiBearerAuth, ApiOperation, ApiTags } from "@nestjs/swagger";
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
 import { ChatService } from "../service/chat.service";
@@ -27,6 +28,8 @@ export class ChatController {
 
   @Get("threads")
   @ApiOperation({ summary: "List conversation threads for current user" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Threads retrieved", type: [ChatThreadResDto] })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Conversations could not be loaded" })
   async getThreads(
     @CurrentUser() user: JwtPayload,
   ): Promise<ApiResponseDto<ChatThreadResDto[]>> {
@@ -36,6 +39,10 @@ export class ChatController {
 
   @Post("threads/direct")
   @ApiOperation({ summary: "Find or start a 1-on-1 direct conversation with a campus member" })
+  @ApiResponse({ status: HttpStatus.CREATED, description: "Thread initialized", type: ChatThreadResDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Body is invalid or the recipient is the current user" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "Recipient user not found on this campus" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Conversation could not be started" })
   async startDirectChat(
     @CurrentUser() user: JwtPayload,
     @Body() body: StartDirectChatReqDto,
@@ -46,6 +53,12 @@ export class ChatController {
 
   @Post("threads/group")
   @ApiOperation({ summary: "Create a new group conversation with multiple campus members" })
+  @ApiResponse({ status: HttpStatus.CREATED, description: "Group created", type: ChatThreadResDto })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: "Body is invalid, the group name is empty, no other member was selected, or a member is not on this campus",
+  })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Group chat could not be created" })
   async createGroupChat(
     @CurrentUser() user: JwtPayload,
     @Body() body: CreateGroupChatReqDto,
@@ -61,6 +74,10 @@ export class ChatController {
 
   @Get("threads/:threadId")
   @ApiOperation({ summary: "Get thread details and participants" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Thread details retrieved", type: ChatThreadResDto })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Current user is not a participant in the conversation" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "Conversation thread not found" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Conversation could not be loaded" })
   async getThreadDetails(
     @CurrentUser() user: JwtPayload,
     @Param("threadId") threadId: string,
@@ -71,6 +88,14 @@ export class ChatController {
 
   @Patch("threads/:threadId/group")
   @ApiOperation({ summary: "Edit group conversation name or members" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Group updated", type: ChatThreadResDto })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: "Body is invalid, the thread is not a group, the new name is empty, or removing would leave fewer than 2 participants",
+  })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Current user is not a participant in the conversation" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "Conversation thread not found" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Group chat could not be updated" })
   async updateGroup(
     @CurrentUser() user: JwtPayload,
     @Param("threadId") threadId: string,
@@ -82,6 +107,9 @@ export class ChatController {
 
   @Get("threads/:threadId/messages")
   @ApiOperation({ summary: "Get chronological messages in a thread" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Messages retrieved", type: [ChatMessageResDto] })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Current user is not a participant in the conversation" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Messages could not be loaded" })
   async getMessages(
     @CurrentUser() user: JwtPayload,
     @Param("threadId") threadId: string,
@@ -92,6 +120,11 @@ export class ChatController {
 
   @Post("threads/:threadId/messages")
   @ApiOperation({ summary: "Send a message into a thread (up to 2000 chars)" })
+  @ApiResponse({ status: HttpStatus.CREATED, description: "Message sent", type: ChatMessageResDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Body is invalid or has neither content nor an attachment" })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Current user is not a participant in the conversation" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "Conversation thread not found" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Message could not be sent" })
   async sendMessage(
     @CurrentUser() user: JwtPayload,
     @Param("threadId") threadId: string,
@@ -103,6 +136,8 @@ export class ChatController {
 
   @Get("users/search")
   @ApiOperation({ summary: "Search campus members by Name or USN to start a chat" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Users found", type: [SearchUserResDto] })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Campus members could not be searched" })
   async searchUsers(
     @CurrentUser() user: JwtPayload,
     @Query("query") query?: string,

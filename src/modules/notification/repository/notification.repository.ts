@@ -1,7 +1,8 @@
-import { EntityManager, IsNull } from "typeorm";
+import { EntityManager, In, IsNull } from "typeorm";
 import { DeviceToken } from "../entity/device-token.model";
 import { AppNotification } from "../entity/notification.model";
 import { NotificationPreference } from "../entity/notification-preference.model";
+import { INBOX_DEFAULT_LIMIT, INBOX_DEFAULT_OFFSET } from "../constants/notification.constants";
 
 export class NotificationRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -14,7 +15,7 @@ export class NotificationRepository {
     return this.manager.getRepository(AppNotification).save(rows);
   }
 
-  findByUserId(userId: string, limit = 50, offset = 0): Promise<AppNotification[]> {
+  findByUserId(userId: string, limit = INBOX_DEFAULT_LIMIT, offset = INBOX_DEFAULT_OFFSET): Promise<AppNotification[]> {
     return this.manager.getRepository(AppNotification).find({
       where: { userId },
       order: { createdAt: "DESC" },
@@ -92,6 +93,11 @@ export class NotificationRepository {
 
   findPreferenceByUserId(userId: string): Promise<NotificationPreference | null> {
     return this.manager.getRepository(NotificationPreference).findOne({ where: { userId } });
+  }
+
+  findPreferencesByUserIds(userIds: string[]): Promise<NotificationPreference[]> {
+    if (!userIds.length) return Promise.resolve([]);
+    return this.manager.getRepository(NotificationPreference).find({ where: { userId: In(userIds) } });
   }
 
   savePreference(row: NotificationPreference): Promise<NotificationPreference> {

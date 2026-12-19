@@ -6,6 +6,7 @@ import { GlobalLogin } from "../entity/global-login.model";
 import { ImportBatch } from "../entity/import-batch.model";
 import { UserProfile } from "../entity/profile.model";
 import { UserAccount } from "../entity/user.model";
+import type { UserIdRow } from "../types/user.types";
 
 export class UserRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -97,7 +98,7 @@ export class UserRepository {
       .andWhere("u.deletedAt IS NULL")
       .andWhere("d.deletedAt IS NULL")
       .select("u.id", "id")
-      .getRawMany<{ id: string }>();
+      .getRawMany<UserIdRow>();
     return rows.map((r) => r.id);
   }
 

@@ -1,37 +1,38 @@
-import {
-  BadRequestException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
+import { rethrowServiceError } from "src/core/common/http/service-error";
+import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { RedisService } from "src/core/redis/redis.service";
 import { UserService } from "src/modules/user/service/user.service";
+import {
+  CHANGEPAY_ADDONS_PAGE_SIZE,
+  CHANGEPAY_MAX_PAGE_SIZE,
+  CHANGEPAY_ORDER_TYPE_PRODUCT,
+  FOOD_DEFAULT_ORDERS_PAGE_SIZE,
+  FOOD_DEFAULT_PAGE,
+  FOOD_DEFAULT_PAGE_SIZE,
+  FOOD_MESSAGES,
+  RAZORPAY_CHECKOUT_CACHE_KEY_PREFIX,
+  RAZORPAY_CHECKOUT_PAGE_PATH_PREFIX,
+  RAZORPAY_CHECKOUT_TTL_SECONDS,
+  VENDOR_JWT_CACHE_KEY_PREFIX,
+  VENDOR_JWT_TTL_SECONDS,
+} from "../constants/food.constants";
 import { CreateFoodAddressReqDto, UpdateFoodAddressReqDto } from "../dto/request/create-address.req.dto";
 import { CreateFoodOrderReqDto } from "../dto/request/create-food-order.req.dto";
 import { UpdateFoodCartReqDto } from "../dto/request/update-cart.req.dto";
+import { FoodDeliveryType } from "../entity/enums/food-delivery-type.enum";
+import { FoodPaymentType } from "../entity/enums/food-payment-type.enum";
+import { extractExternalLoginToken } from "../helpers/changepay-response.helper";
+import { buildRazorpayCheckoutHtml } from "../helpers/razorpay-checkout-page.helper";
+import {
+  ChangePayExternalLoginResponse,
+  FoodStatus,
+  RazorpayCheckoutSession,
+  RazorpayCheckoutTicket,
+} from "../types/food.types";
 import { ChangePayClientService } from "./changepay-client.service";
-
-const VENDOR_JWT_TTL_SECONDS = 6 * 60 * 60;
-const RAZORPAY_CHECKOUT_TTL_SECONDS = 10 * 60;
-
-interface RazorpayCheckoutTicket {
-  orderId: string;
-  params: Record<string, unknown>;
-}
-
-interface ExternalLoginResponse {
-  token?: string;
-  access_token?: string;
-  jwt?: string;
-  data?: {
-    token?: string;
-    access_token?: string;
-    jwt?: string;
-    profile_name?: string;
-  };
-}
 
 @Injectable()
 export class FoodService {
@@ -44,404 +45,473 @@ export class FoodService {
     private readonly tenantContext: TenantContextService,
   ) {}
 
-  status() {
+  status(): FoodStatus {
     return {
       enabled: this.changepay.isConfigured(),
       clusterId: this.changepay.isConfigured() ? this.changepay.clusterId : null,
     };
   }
 
-  async listBusinesses(userId: string, searchQuery?: string, page = 1, pageSize = 20) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: "/api/v1/businesses/",
-      vendorJwt,
-      query: {
-        cluster_id: this.changepay.clusterId,
-        search_query: searchQuery,
-        page,
-        page_size: Math.min(pageSize, 100),
-      },
-    });
+  async listBusinesses(userId: string, searchQuery?: string, page = FOOD_DEFAULT_PAGE, pageSize = FOOD_DEFAULT_PAGE_SIZE) {
+    try {
+      this.logger.debug(`User ${userId} is listing businesses search=${searchQuery ?? ""} page=${page} pageSize=${pageSize}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: "/api/v1/businesses/",
+        vendorJwt,
+        query: {
+          cluster_id: this.changepay.clusterId,
+          search_query: searchQuery,
+          page,
+          page_size: this.clampPageSize(pageSize),
+        },
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.listBusinesses userId=${userId}`, "Could not load the businesses");
+    }
   }
 
   async getBusiness(userId: string, businessId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: `/api/v1/businesses/${businessId}`,
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is loading business ${businessId}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: `/api/v1/businesses/${businessId}`,
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.getBusiness businessId=${businessId} userId=${userId}`, "Could not load the business");
+    }
   }
 
   async getBusinessOpen(userId: string, businessId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: `/api/v1/businesses/${businessId}/open`,
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is checking if business ${businessId} is open`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: `/api/v1/businesses/${businessId}/open`,
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `FoodService.getBusinessOpen businessId=${businessId} userId=${userId}`,
+        "Could not check if the business is open",
+      );
+    }
   }
 
   async listCategories(userId: string, businessId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: `/api/v1/businesses/${businessId}/catalog/categories`,
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is listing categories of business ${businessId}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: `/api/v1/businesses/${businessId}/catalog/categories`,
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.listCategories businessId=${businessId} userId=${userId}`, "Could not load the categories");
+    }
   }
 
-  async listProducts(userId: string, businessId: string, page = 1, pageSize = 20, filter?: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: `/api/v1/businesses/${businessId}/catalog/products`,
-      vendorJwt,
-      query: {
-        page,
-        page_size: Math.min(pageSize, 100),
-        filter,
-        in_stock: true,
-      },
-    });
+  async listProducts(
+    userId: string,
+    businessId: string,
+    page = FOOD_DEFAULT_PAGE,
+    pageSize = FOOD_DEFAULT_PAGE_SIZE,
+    filter?: string,
+  ) {
+    try {
+      this.logger.debug(
+        `User ${userId} is listing products of business ${businessId} page=${page} pageSize=${pageSize} filter=${filter ?? ""}`,
+      );
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: `/api/v1/businesses/${businessId}/catalog/products`,
+        vendorJwt,
+        query: {
+          page,
+          page_size: this.clampPageSize(pageSize),
+          filter,
+          in_stock: true,
+        },
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.listProducts businessId=${businessId} userId=${userId}`, "Could not load the products");
+    }
   }
 
   async listCategoryProducts(
     userId: string,
     businessId: string,
     categoryId: number,
-    page = 1,
-    pageSize = 20,
+    page = FOOD_DEFAULT_PAGE,
+    pageSize = FOOD_DEFAULT_PAGE_SIZE,
   ) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: `/api/v1/businesses/${businessId}/catalog/categories/${categoryId}/products`,
-      vendorJwt,
-      query: {
-        page,
-        page_size: Math.min(pageSize, 100),
-      },
-    });
+    try {
+      this.logger.debug(
+        `User ${userId} is listing products of category ${categoryId} in business ${businessId} page=${page} pageSize=${pageSize}`,
+      );
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: `/api/v1/businesses/${businessId}/catalog/categories/${categoryId}/products`,
+        vendorJwt,
+        query: {
+          page,
+          page_size: this.clampPageSize(pageSize),
+        },
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `FoodService.listCategoryProducts businessId=${businessId} categoryId=${categoryId} userId=${userId}`,
+        "Could not load the category products",
+      );
+    }
   }
 
   async getProduct(userId: string, businessId: string, productId: number) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: `/api/v1/businesses/${businessId}/catalog/products/${productId}`,
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is loading product ${productId} of business ${businessId}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: `/api/v1/businesses/${businessId}/catalog/products/${productId}`,
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `FoodService.getProduct businessId=${businessId} productId=${productId} userId=${userId}`,
+        "Could not load the product",
+      );
+    }
   }
 
-  async listSkuAddons(userId: string, businessId: string, skuId: number, page = 1) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: `/api/v1/businesses/${businessId}/catalog/skus/${skuId}/addons_list`,
-      vendorJwt,
-      query: { page, page_size: 50 },
-    });
+  async listSkuAddons(userId: string, businessId: string, skuId: number, page = FOOD_DEFAULT_PAGE) {
+    try {
+      this.logger.debug(`User ${userId} is listing add-ons of SKU ${skuId} in business ${businessId} page=${page}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: `/api/v1/businesses/${businessId}/catalog/skus/${skuId}/addons_list`,
+        vendorJwt,
+        query: { page, page_size: CHANGEPAY_ADDONS_PAGE_SIZE },
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `FoodService.listSkuAddons businessId=${businessId} skuId=${skuId} userId=${userId}`,
+        "Could not load the add-ons",
+      );
+    }
   }
 
   async listAddresses(userId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: "/api/v1/addresses/",
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is listing delivery addresses`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: "/api/v1/addresses/",
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.listAddresses userId=${userId}`, "Could not load your addresses");
+    }
   }
 
   async createAddress(userId: string, body: CreateFoodAddressReqDto) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      method: "POST",
-      path: "/api/v1/addresses/",
-      vendorJwt,
-      body,
-    });
+    try {
+      this.logger.debug(`User ${userId} is creating a delivery address body=${JSON.stringify(redactSecrets(body))}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        method: "POST",
+        path: "/api/v1/addresses/",
+        vendorJwt,
+        body,
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.createAddress userId=${userId}`, "Could not save the address");
+    }
   }
 
   async updateAddress(userId: string, addressId: string, body: UpdateFoodAddressReqDto) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      method: "PATCH",
-      path: `/api/v1/addresses/${addressId}`,
-      vendorJwt,
-      body,
-    });
+    try {
+      this.logger.debug(
+        `User ${userId} is updating delivery address ${addressId} body=${JSON.stringify(redactSecrets(body))}`,
+      );
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        method: "PATCH",
+        path: `/api/v1/addresses/${addressId}`,
+        vendorJwt,
+        body,
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.updateAddress addressId=${addressId} userId=${userId}`, "Could not update the address");
+    }
   }
 
   async deleteAddress(userId: string, addressId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      method: "DELETE",
-      path: `/api/v1/addresses/${addressId}`,
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is deleting delivery address ${addressId}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        method: "DELETE",
+        path: `/api/v1/addresses/${addressId}`,
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.deleteAddress addressId=${addressId} userId=${userId}`, "Could not delete the address");
+    }
   }
 
   async updateCart(userId: string, body: UpdateFoodCartReqDto) {
-    if (body.delivery_type === "DA_DELIVERY" && !body.delivery_address_id) {
-      throw new BadRequestException("delivery_address_id is required for delivery orders");
+    try {
+      this.logger.debug(`User ${userId} is updating the cart body=${JSON.stringify(redactSecrets(body))}`);
+      if (body.delivery_type === FoodDeliveryType.DA_DELIVERY && !body.delivery_address_id) {
+        throw new HttpException(FOOD_MESSAGES.DELIVERY_ADDRESS_REQUIRED, HttpStatus.BAD_REQUEST);
+      }
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        method: "PUT",
+        path: "/api/v1/orders/cart",
+        vendorJwt,
+        body: {
+          business_id: body.business_id,
+          order_type: CHANGEPAY_ORDER_TYPE_PRODUCT,
+          delivery_type: body.delivery_type,
+          order_items: body.order_items,
+          delivery_address_id: body.delivery_address_id,
+          customer_note: body.customer_note,
+        },
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.updateCart businessId=${body.business_id} userId=${userId}`, "Could not update your cart");
     }
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      method: "PUT",
-      path: "/api/v1/orders/cart",
-      vendorJwt,
-      body: {
-        business_id: body.business_id,
-        order_type: "PRODUCT",
-        delivery_type: body.delivery_type,
-        order_items: body.order_items,
-        delivery_address_id: body.delivery_address_id,
-        customer_note: body.customer_note,
-      },
-    });
   }
 
   async getCart(userId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: "/api/v1/orders/cart",
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is loading the cart`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: "/api/v1/orders/cart",
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.getCart userId=${userId}`, "Could not load your cart");
+    }
   }
 
   async clearCart(userId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      method: "DELETE",
-      path: "/api/v1/orders/cart",
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is clearing the cart`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        method: "DELETE",
+        path: "/api/v1/orders/cart",
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.clearCart userId=${userId}`, "Could not clear your cart");
+    }
   }
 
   async createOrder(userId: string, body: CreateFoodOrderReqDto) {
-    if (body.delivery_type === "DA_DELIVERY" && !body.delivery_address_id) {
-      throw new BadRequestException("delivery_address_id is required for delivery orders");
+    try {
+      this.logger.debug(`User ${userId} is placing an order body=${JSON.stringify(redactSecrets(body))}`);
+      if (body.delivery_type === FoodDeliveryType.DA_DELIVERY && !body.delivery_address_id) {
+        throw new HttpException(FOOD_MESSAGES.DELIVERY_ADDRESS_REQUIRED, HttpStatus.BAD_REQUEST);
+      }
+      // ConsumerApp checkout uses Razorpay gateway only (ChangePay COD claim is not offered).
+      if (body.payment_type && body.payment_type !== FoodPaymentType.RAZORPAY) {
+        throw new HttpException(FOOD_MESSAGES.RAZORPAY_ONLY, HttpStatus.BAD_REQUEST);
+      }
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        method: "POST",
+        path: "/api/v1/orders/",
+        vendorJwt,
+        appName: true,
+        body: {
+          business_id: body.business_id,
+          checkout_id: body.checkout_id,
+          order_type: CHANGEPAY_ORDER_TYPE_PRODUCT,
+          delivery_type: body.delivery_type,
+          payment_type: FoodPaymentType.RAZORPAY,
+          order_items: body.order_items,
+          delivery_address_id: body.delivery_address_id,
+          customer_note: body.customer_note,
+          promo_code: body.promo_code,
+          table_number: body.table_number,
+        },
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.createOrder businessId=${body.business_id} userId=${userId}`, "Could not place your order");
     }
-    // ConsumerApp checkout uses Razorpay gateway only (ChangePay COD claim is not offered).
-    if (body.payment_type && body.payment_type !== "RAZORPAY") {
-      throw new BadRequestException("Only Razorpay online payment is supported for campus dining");
-    }
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      method: "POST",
-      path: "/api/v1/orders/",
-      vendorJwt,
-      appName: true,
-      body: {
-        business_id: body.business_id,
-        checkout_id: body.checkout_id,
-        order_type: "PRODUCT",
-        delivery_type: body.delivery_type,
-        payment_type: "RAZORPAY",
-        order_items: body.order_items,
-        delivery_address_id: body.delivery_address_id,
-        customer_note: body.customer_note,
-        promo_code: body.promo_code,
-        table_number: body.table_number,
-      },
-    });
   }
 
   async getOrder(userId: string, orderId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: `/api/v1/orders/${orderId}`,
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is loading order ${orderId}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: `/api/v1/orders/${orderId}`,
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.getOrder orderId=${orderId} userId=${userId}`, "Could not load the order");
+    }
   }
 
-  async listOrders(userId: string, page = 1, pageSize = 10) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: "/api/v1/orders/",
-      vendorJwt,
-      query: {
-        page,
-        page_size: Math.min(pageSize, 100),
-      },
-    });
+  async listOrders(userId: string, page = FOOD_DEFAULT_PAGE, pageSize = FOOD_DEFAULT_ORDERS_PAGE_SIZE) {
+    try {
+      this.logger.debug(`User ${userId} is listing orders page=${page} pageSize=${pageSize}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: "/api/v1/orders/",
+        vendorJwt,
+        query: {
+          page,
+          page_size: this.clampPageSize(pageSize),
+        },
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.listOrders userId=${userId}`, "Could not load your orders");
+    }
   }
 
   async getRazorpayParams(userId: string, orderId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      path: `/api/v1/orders/${orderId}/razorpay`,
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is loading Razorpay params for order ${orderId}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        path: `/api/v1/orders/${orderId}/razorpay`,
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `FoodService.getRazorpayParams orderId=${orderId} userId=${userId}`,
+        "Could not load the payment details",
+      );
+    }
   }
 
-  async createRazorpayCheckoutSession(userId: string, orderId: string) {
-    const params = (await this.getRazorpayParams(userId, orderId)) as Record<string, unknown>;
-    if (!params || typeof params !== "object") {
-      throw new BadRequestException("Razorpay checkout params were not returned for this order");
+  async createRazorpayCheckoutSession(userId: string, orderId: string): Promise<RazorpayCheckoutSession> {
+    try {
+      this.logger.debug(`User ${userId} is creating a Razorpay checkout session for order ${orderId}`);
+      const params = (await this.getRazorpayParams(userId, orderId)) as Record<string, unknown>;
+      if (!params || typeof params !== "object") {
+        throw new HttpException(FOOD_MESSAGES.RAZORPAY_PARAMS_MISSING, HttpStatus.BAD_REQUEST);
+      }
+      const ticket = randomUUID();
+      const payload: RazorpayCheckoutTicket = { orderId, params };
+      await this.redis.set(`${RAZORPAY_CHECKOUT_CACHE_KEY_PREFIX}${ticket}`, payload, RAZORPAY_CHECKOUT_TTL_SECONDS);
+      return {
+        ticket,
+        orderId,
+        checkoutPath: `${RAZORPAY_CHECKOUT_PAGE_PATH_PREFIX}${ticket}`,
+        params,
+      };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `FoodService.createRazorpayCheckoutSession orderId=${orderId} userId=${userId}`,
+        "Could not start the payment checkout",
+      );
     }
-    const ticket = randomUUID();
-    const payload: RazorpayCheckoutTicket = { orderId, params };
-    await this.redis.set(
-      `changepay:rzp-checkout:${ticket}`,
-      payload,
-      RAZORPAY_CHECKOUT_TTL_SECONDS,
-    );
-    return {
-      ticket,
-      orderId,
-      checkoutPath: `/food/public/razorpay-checkout/${ticket}`,
-      params,
-    };
   }
 
   async renderRazorpayCheckoutHtml(ticket: string): Promise<string> {
-    const cached = await this.redis.get<RazorpayCheckoutTicket>(`changepay:rzp-checkout:${ticket}`);
-    if (!cached?.params) {
-      throw new NotFoundException("Checkout session expired or invalid. Return to the app and try again.");
-    }
-
-    const params = cached.params;
-    const key = String(params.key || "");
-    const amount = Number(params.amount || 0);
-    const orderId = String(params.order_id || "");
-    const name = String(params.name || "Campus dining");
-    const currency = String(params.currency || "INR");
-    const description = String(params.description || "SuperCampus food order");
-    const prefill =
-      params.prefill && typeof params.prefill === "object"
-        ? (params.prefill as Record<string, unknown>)
-        : {};
-    const contact = prefill.contact != null ? String(prefill.contact) : "";
-    const email = prefill.email != null ? String(prefill.email) : "";
-    const prefillName = prefill.name != null ? String(prefill.name) : "";
-
-    const escapeJson = (value: unknown) =>
-      JSON.stringify(value ?? null)
-        .replace(/</g, "\\u003c")
-        .replace(/>/g, "\\u003e")
-        .replace(/&/g, "\\u0026");
-
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Pay with Razorpay</title>
-  <style>
-    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#080B11;color:#F8FAFC;display:flex;min-height:100vh;align-items:center;justify-content:center}
-    .card{max-width:420px;padding:28px 22px;border:1px solid #1E293B;border-radius:16px;background:#0F172A;text-align:center}
-    h1{font-size:20px;margin:0 0 8px}
-    p{color:#94A3B8;font-size:14px;line-height:1.5;margin:0 0 18px}
-    button{background:#2563EB;color:#fff;border:0;border-radius:12px;padding:14px 18px;font-weight:700;font-size:15px;width:100%;cursor:pointer}
-    .hint{margin-top:14px;font-size:12px;color:#64748B}
-  </style>
-  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-</head>
-<body>
-  <div class="card">
-    <h1>Complete payment</h1>
-    <p>Secure Razorpay checkout for your campus food order. Do not close this window until payment finishes.</p>
-    <button id="pay" type="button">Pay now</button>
-    <p class="hint">You will return to SuperCampus after payment.</p>
-  </div>
-  <script>
-    (function () {
-      var options = {
-        key: ${escapeJson(key)},
-        amount: ${escapeJson(amount)},
-        currency: ${escapeJson(currency)},
-        name: ${escapeJson(name)},
-        description: ${escapeJson(description)},
-        order_id: ${escapeJson(orderId)},
-        prefill: {
-          contact: ${escapeJson(contact)},
-          email: ${escapeJson(email)},
-          name: ${escapeJson(prefillName)}
-        },
-        theme: { color: "#2563EB" },
-        handler: function (response) {
-          var q = new URLSearchParams({
-            status: "success",
-            payment_id: response.razorpay_payment_id || "",
-            order_id: response.razorpay_order_id || "",
-            signature: response.razorpay_signature || "",
-            cp_order_id: ${escapeJson(cached.orderId)}
-          });
-          window.location.href = "supercampus://food-payment?" + q.toString();
-        },
-        modal: {
-          ondismiss: function () {
-            window.location.href = "supercampus://food-payment?status=dismissed&cp_order_id=" + encodeURIComponent(${escapeJson(cached.orderId)});
-          }
-        }
-      };
-      function openCheckout() {
-        try {
-          var rzp = new Razorpay(options);
-          rzp.open();
-        } catch (err) {
-          document.body.innerHTML = "<div class='card'><h1>Checkout error</h1><p>" + String(err) + "</p></div>";
-        }
+    try {
+      this.logger.debug("Rendering a hosted Razorpay checkout page");
+      const cached = await this.redis.get<RazorpayCheckoutTicket>(`${RAZORPAY_CHECKOUT_CACHE_KEY_PREFIX}${ticket}`);
+      if (!cached?.params) {
+        throw new HttpException(FOOD_MESSAGES.CHECKOUT_SESSION_INVALID, HttpStatus.NOT_FOUND);
       }
-      document.getElementById("pay").addEventListener("click", openCheckout);
-      openCheckout();
-    })();
-  </script>
-</body>
-</html>`;
+      return buildRazorpayCheckoutHtml(cached);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "FoodService.renderRazorpayCheckoutHtml", "Could not open the payment page");
+    }
   }
 
   async claimCodPayment(userId: string, orderId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      method: "POST",
-      path: `/api/v1/orders/${orderId}/payment`,
-      vendorJwt,
-    });
+    try {
+      this.logger.debug(`User ${userId} is claiming COD payment for order ${orderId}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        method: "POST",
+        path: `/api/v1/orders/${orderId}/payment`,
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `FoodService.claimCodPayment orderId=${orderId} userId=${userId}`,
+        "Could not confirm cash payment for the order",
+      );
+    }
   }
 
   async cancelCheckout(userId: string, orderId: string) {
-    const vendorJwt = await this.vendorJwt(userId);
-    return this.changepay.request({
-      method: "POST",
-      path: `/api/v1/orders/${orderId}/cancel`,
-      vendorJwt,
-      body: { checkout: true },
-    });
+    try {
+      this.logger.debug(`User ${userId} is cancelling checkout for order ${orderId}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request({
+        method: "POST",
+        path: `/api/v1/orders/${orderId}/cancel`,
+        vendorJwt,
+        body: { checkout: true },
+      });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.cancelCheckout orderId=${orderId} userId=${userId}`, "Could not cancel the checkout");
+    }
+  }
+
+  private clampPageSize(pageSize: number): number {
+    return Math.min(pageSize, CHANGEPAY_MAX_PAGE_SIZE);
   }
 
   private async vendorJwt(userId: string): Promise<string> {
-    this.changepay.requireConfigured();
-    const tenantId = this.tenantContext.getTenantId();
-    const cacheKey = `changepay:vendor-jwt:${tenantId}:${userId}`;
-    const cached = await this.redis.get<string>(cacheKey);
-    if (cached) {
-      return cached;
+    try {
+      this.logger.debug(`Resolving ChangePay session for user ${userId}`);
+      this.changepay.requireConfigured();
+      const tenantId = this.tenantContext.getTenantId();
+      const cacheKey = `${VENDOR_JWT_CACHE_KEY_PREFIX}${tenantId}:${userId}`;
+      const cached = await this.redis.get<string>(cacheKey);
+      if (cached) {
+        return cached;
+      }
+
+      const contact = await this.users.getFoodCustomerContact(userId);
+      const response = await this.changepay.request<ChangePayExternalLoginResponse>({
+        method: "POST",
+        path: "/api/v1/auth/external/customer",
+        body: {
+          phone: contact.phone,
+          third_party_id: this.changepay.thirdPartyId,
+          external_token: this.changepay.externalToken,
+          profile_name: contact.profileName,
+        },
+      });
+
+      const token = extractExternalLoginToken(response);
+      if (!token) {
+        this.logger.error(`ChangePay external login returned no token for user ${userId}`);
+        throw new HttpException(FOOD_MESSAGES.COMMERCE_SESSION_FAILED, HttpStatus.BAD_REQUEST);
+      }
+
+      await this.redis.set(cacheKey, token, VENDOR_JWT_TTL_SECONDS);
+      return token;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `FoodService.vendorJwt userId=${userId}`, "Could not start your campus commerce session");
     }
-
-    const contact = await this.users.getFoodCustomerContact(userId);
-    const response = await this.changepay.request<ExternalLoginResponse>({
-      method: "POST",
-      path: "/api/v1/auth/external/customer",
-      body: {
-        phone: contact.phone,
-        third_party_id: this.changepay.thirdPartyId,
-        external_token: this.changepay.externalToken,
-        profile_name: contact.profileName,
-      },
-    });
-
-    const token = [
-      response?.token,
-      response?.access_token,
-      response?.jwt,
-      response?.data?.token,
-      response?.data?.access_token,
-      response?.data?.jwt,
-    ]
-      .map((value) => (typeof value === "string" ? value.trim() : ""))
-      .find(Boolean);
-    if (!token) {
-      this.logger.error(`ChangePay external login returned no token for user ${userId}`);
-      throw new BadRequestException("Unable to start ChangePay commerce session");
-    }
-
-    await this.redis.set(cacheKey, token, VENDOR_JWT_TTL_SECONDS);
-    return token;
   }
 }

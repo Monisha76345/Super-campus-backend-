@@ -4,18 +4,14 @@ import { Injectable, Logger, OnModuleInit } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Connection, createConnection, RowDataPacket } from "mysql2/promise";
 import { NamespaceDbConfig } from "src/config/database.config";
-
-interface DatabaseConfig {
-  namespaces: string[];
-  getConnectionConfig: (namespace: string) => NamespaceDbConfig;
-}
-
-interface MigrationFile {
-  name: string;
-  statements: string[];
-}
-
-const MIGRATIONS_TABLE = "_schema_migrations";
+import { rethrowServiceError } from "src/core/common/http/service-error";
+import {
+  IGNORABLE_MIGRATION_ERROR_CODES,
+  IGNORABLE_MIGRATION_ERRNOS,
+  MIGRATION_LOG_PREVIEW_LENGTH,
+  SCHEMA_MIGRATIONS_TABLE,
+} from "../constants/user.constants";
+import type { MysqlDriverError, SchemaDatabaseConfig, SchemaMigrationFile } from "../types/user.types";
 
 @Injectable()
 export class RoleSchemaService implements OnModuleInit {
@@ -24,19 +20,25 @@ export class RoleSchemaService implements OnModuleInit {
   constructor(private readonly config: ConfigService) {}
 
   async onModuleInit(): Promise<void> {
-    const database = this.config.get<DatabaseConfig>("database");
-    if (!database?.namespaces?.length) {
-      this.logger.warn("NAMESPACES is empty. Schema scripts were not applied.");
-      return;
-    }
-    const migrations = this.migrations();
-    for (const namespace of database.namespaces) {
-      const cfg = database.getConnectionConfig(namespace);
-      await this.apply(namespace, cfg, migrations);
+    try {
+      this.logger.debug("Applying schema migrations to every campus database");
+      const database = this.config.get<SchemaDatabaseConfig>("database");
+      if (!database?.namespaces?.length) {
+        this.logger.warn("NAMESPACES is empty. Schema scripts were not applied.");
+        return;
+      }
+      const migrations = this.migrations();
+      // Each namespace is a separate MySQL database, so migrations are applied one database at a time.
+      for (const namespace of database.namespaces) {
+        const cfg = database.getConnectionConfig(namespace);
+        await this.apply(namespace, cfg, migrations);
+      }
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "RoleSchemaService.onModuleInit", "Could not apply the schema migrations");
     }
   }
 
-  private migrations(): MigrationFile[] {
+  private migrations(): SchemaMigrationFile[] {
     const candidates = [
       join(process.cwd(), "scripts/migrations"),
       join(__dirname, "../../../../scripts/migrations"),
@@ -45,6 +47,7 @@ export class RoleSchemaService implements OnModuleInit {
       try {
         return readdirSync(candidate).some((name) => name.endsWith(".sql"));
       } catch {
+        this.logger.debug(`Migration folder candidate ${candidate} is not readable; trying the next one`);
         return false;
       }
     });
@@ -77,9 +80,10 @@ export class RoleSchemaService implements OnModuleInit {
   private async apply(
     namespace: string,
     cfg: NamespaceDbConfig,
-    migrations: MigrationFile[],
+    migrations: SchemaMigrationFile[],
   ): Promise<void> {
     try {
+      this.logger.debug(`Applying ${migrations.length} schema migration file(s) on ${cfg.database} (${namespace})`);
       const connection = await createConnection({
         host: cfg.host,
         port: cfg.port,
@@ -93,6 +97,7 @@ export class RoleSchemaService implements OnModuleInit {
         const applied = await this.appliedMigrations(connection);
         let ran = 0;
 
+        // Migration statements must run in order; DDL cannot be batched into one query.
         for (const migration of migrations) {
           if (applied.has(migration.name)) {
             continue;
@@ -101,7 +106,7 @@ export class RoleSchemaService implements OnModuleInit {
             await this.runStatement(connection, statement);
           }
           await connection.query(
-            `INSERT INTO \`${MIGRATIONS_TABLE}\` (\`name\`, \`appliedAt\`) VALUES (?, CURRENT_TIMESTAMP(6))`,
+            `INSERT INTO \`${SCHEMA_MIGRATIONS_TABLE}\` (\`name\`, \`appliedAt\`) VALUES (?, CURRENT_TIMESTAMP(6))`,
             [migration.name],
           );
           ran += 1;
@@ -118,45 +123,57 @@ export class RoleSchemaService implements OnModuleInit {
         await connection.end();
       }
     } catch (error) {
+      // One unreachable campus database must not stop the API from booting for the others.
       const message = error instanceof Error ? error.message : "unknown error";
       this.logger.error(`Schema scripts were not applied on ${namespace}: ${message}`);
     }
   }
 
   private async ensureMigrationsTable(connection: Connection): Promise<void> {
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS \`${MIGRATIONS_TABLE}\` (
-        \`name\` varchar(255) NOT NULL,
-        \`appliedAt\` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-        PRIMARY KEY (\`name\`)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-    `);
+    try {
+      this.logger.debug(`Ensuring the ${SCHEMA_MIGRATIONS_TABLE} table exists`);
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS \`${SCHEMA_MIGRATIONS_TABLE}\` (
+          \`name\` varchar(255) NOT NULL,
+          \`appliedAt\` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+          PRIMARY KEY (\`name\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "RoleSchemaService.ensureMigrationsTable", "Could not prepare the migrations table");
+    }
   }
 
   private async appliedMigrations(connection: Connection): Promise<Set<string>> {
-    const [rows] = await connection.query<RowDataPacket[]>(
-      `SELECT \`name\` FROM \`${MIGRATIONS_TABLE}\``,
-    );
-    return new Set(rows.map((row) => String(row.name)));
+    try {
+      this.logger.debug("Loading applied schema migrations");
+      const [rows] = await connection.query<RowDataPacket[]>(
+        `SELECT \`name\` FROM \`${SCHEMA_MIGRATIONS_TABLE}\``,
+      );
+      return new Set(rows.map((row) => String(row.name)));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "RoleSchemaService.appliedMigrations", "Could not load the applied migrations");
+    }
   }
 
   private async runStatement(connection: Connection, statement: string): Promise<void> {
     try {
-      await connection.query(statement);
-    } catch (stmtError: any) {
-      // 1060 = ER_DUP_FIELDNAME, 1061 = ER_DUP_KEYNAME, 1050 = ER_TABLE_EXISTS_ERROR
-      // Expected when an older ALTER is applied to a table that already has the change.
-      if (
-        stmtError?.errno === 1060 ||
-        stmtError?.code === "ER_DUP_FIELDNAME" ||
-        stmtError?.errno === 1061 ||
-        stmtError?.code === "ER_DUP_KEYNAME" ||
-        stmtError?.errno === 1050 ||
-        stmtError?.code === "ER_TABLE_EXISTS_ERROR"
-      ) {
-        return;
+      this.logger.debug(`Running migration statement: ${statement.slice(0, MIGRATION_LOG_PREVIEW_LENGTH)}`);
+      try {
+        await connection.query(statement);
+      } catch (stmtError) {
+        // Expected when an older ALTER is applied to a table that already has the change.
+        const driverError = stmtError as MysqlDriverError;
+        if (
+          (driverError?.errno !== undefined && IGNORABLE_MIGRATION_ERRNOS.includes(driverError.errno)) ||
+          (driverError?.code !== undefined && IGNORABLE_MIGRATION_ERROR_CODES.includes(driverError.code))
+        ) {
+          return;
+        }
+        throw stmtError;
       }
-      throw stmtError;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "RoleSchemaService.runStatement", "Could not run the migration statement");
     }
   }
 }

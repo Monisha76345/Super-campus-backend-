@@ -58,3 +58,13 @@ export class UnreadCountResDto {
   @ApiProperty({ example: 3 })
   count: number;
 }
+
+export class MarkAllReadResDto {
+  @ApiProperty({ example: 5 })
+  updated: number;
+}
+
+export class DeviceTokenAckResDto {
+  @ApiProperty({ example: true })
+  ok: true;
+}

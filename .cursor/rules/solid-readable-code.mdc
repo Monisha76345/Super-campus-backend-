@@ -1,0 +1,36 @@
+---
+description: SRP, SOLID, and production-grade readability for backend TypeScript
+globs: src/**/*.ts
+alwaysApply: false
+---
+
+# SRP, SOLID, and readable production code
+
+## Single responsibility
+
+- One file, one reason to change. Split factories, mappers, provider clients, and types.
+- Functions do one thing; name them after that thing (`buildOutpassSmsMessage`, not `prepare`).
+- Prefer a thin orchestrator that calls focused helpers over a god class.
+
+## SOLID (practical)
+
+- **S** — Keep modules small; extract when a unit mixes mapping, I/O, and policy.
+- **O** — Add behavior via new helpers/clients; avoid growing `if` trees in the entrypoint.
+- **L** — Implement published contracts without surprising callers.
+- **I** — Depend on narrow methods (`sendPush(...)`), not fat services, when only one method is needed.
+- **D** — Callers inject the dependency; pure helpers stay free of Nest DI.
+
+## Production grade
+
+- Validate config at the boundary (`src/config/`); fail fast with clear errors.
+- Never silently drop required behavior; surface a clear error instead.
+- Unit-test helpers in isolation with mocked dependencies; mirror paths under `tests/`.
+- Export only the intended API; keep internals private to the folder.
+
+```ts
+// ❌ BAD — business service calls a provider over raw HTTP
+await fetch(`${changepayUrl}/orders`, { method: "POST", body });
+
+// ✅ GOOD — provider client service owns transport; business service calls it
+await this.changepay.createOrder(order);
+```

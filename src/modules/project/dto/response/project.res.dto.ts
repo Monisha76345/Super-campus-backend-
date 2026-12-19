@@ -65,6 +65,11 @@ export class ProjectContributionResDto {
   createdAt: string;
 }
 
+export class ProjectFundResDto {
+  contribution: ProjectContributionResDto;
+  project: ProjectResDto;
+}
+
 export class ProjectApplicationResDto {
   id: string;
   projectId: string;

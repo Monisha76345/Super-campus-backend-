@@ -1,9 +1,8 @@
 import { EntityManager, In } from "typeorm";
-import { MarketplaceCategory } from "../entity/enums/marketplace-category.enum";
-import { MarketplaceCondition } from "../entity/enums/marketplace-condition.enum";
 import { MarketplaceStatus } from "../entity/enums/marketplace-status.enum";
 import { MarketplaceItem } from "../entity/marketplace-item.model";
 import { MarketplaceItemLike } from "../entity/marketplace-like.model";
+import { MarketplaceListFilters } from "../types/marketplace.types";
 
 export class MarketplaceRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -18,14 +17,7 @@ export class MarketplaceRepository {
     });
   }
 
-  async findAll(options?: {
-    status?: MarketplaceStatus;
-    category?: string;
-    condition?: MarketplaceCondition;
-    search?: string;
-    sellerRole?: string;
-    listingType?: string;
-  }): Promise<MarketplaceItem[]> {
+  async findAll(options?: MarketplaceListFilters): Promise<MarketplaceItem[]> {
     const qb = this.manager
       .getRepository(MarketplaceItem)
       .createQueryBuilder("item")

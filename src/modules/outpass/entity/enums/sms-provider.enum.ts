@@ -1,0 +1,6 @@
+export enum SmsProvider {
+  MOBILE_ONE = "MOBILE_ONE",
+  FAST2SMS = "FAST2SMS",
+  TWILIO = "TWILIO",
+  CONSOLE_LOGGER = "CONSOLE_LOGGER",
+}

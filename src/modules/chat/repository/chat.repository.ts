@@ -6,6 +6,19 @@ import { ChatThreadType } from "../entity/enums/chat-thread-type.enum";
 import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
 import { UserProfile } from "src/modules/user/entity/profile.model";
 import { UserAccount } from "src/modules/user/entity/user.model";
+import { AccountStatus } from "src/modules/user/entity/enums/account-status.enum";
+import {
+  CAMPUS_ADMIN_ROLE,
+  CAMPUS_RECRUITER_NAME,
+  DIRECTORY_SEARCH_LIMIT,
+  PLACEMENT_CELL_NAME,
+  PLACEMENT_OFFICER_ALIASES,
+  PLACEMENT_OFFICER_DIRECTORY_ID,
+  PLACEMENT_OFFICER_EMAIL,
+  PLACEMENT_OFFICER_USER_ID,
+  PLACEMENT_TRAINING_DEPARTMENT,
+} from "../constants/chat.constants";
+import { ChatDirectoryProfileMap, ChatDirectoryUser } from "../types/chat.types";
 
 export class ChatRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -31,10 +44,6 @@ export class ChatRepository {
       .where("thread.type = :type", { type: ChatThreadType.DIRECT });
 
     return qb.getOne();
-  }
-
-  async saveParticipant(participant: ChatParticipant): Promise<ChatParticipant> {
-    return this.manager.getRepository(ChatParticipant).save(participant);
   }
 
   async saveParticipants(participants: ChatParticipant[]): Promise<ChatParticipant[]> {
@@ -85,23 +94,23 @@ export class ChatRepository {
     await this.manager.getRepository(ChatParticipant).delete({ threadId, userId });
   }
 
-  async findDirectoryUserById(userId: string): Promise<{ directory: CampusDirectory; user: UserAccount; photoKey: string | null } | null> {
+  async findDirectoryUserById(userId: string): Promise<ChatDirectoryUser | null> {
     const user = await this.manager.getRepository(UserAccount).findOne({ where: { id: userId } });
     if (!user) {
-      if (userId === "22222222-2222-4222-8222-222222222224" || userId === "system" || userId === "placement-officer") {
+      if (userId === PLACEMENT_OFFICER_USER_ID || PLACEMENT_OFFICER_ALIASES.includes(userId)) {
         return {
           directory: {
-            id: "11111111-1111-4111-8111-111111111113",
-            fullName: "Placement & Career Cell",
-            role: "CAMPUS_ADMIN",
-            collegeEmail: "campus.admin@nmit.ac.in",
-            department: "Placement & Training",
-          } as any,
+            id: PLACEMENT_OFFICER_DIRECTORY_ID,
+            fullName: PLACEMENT_CELL_NAME,
+            role: CAMPUS_ADMIN_ROLE,
+            collegeEmail: PLACEMENT_OFFICER_EMAIL,
+            department: PLACEMENT_TRAINING_DEPARTMENT,
+          } as unknown as CampusDirectory,
           user: {
-            id: "22222222-2222-4222-8222-222222222224",
-            email: "campus.admin@nmit.ac.in",
-            directoryId: "11111111-1111-4111-8111-111111111113",
-          } as any,
+            id: PLACEMENT_OFFICER_USER_ID,
+            email: PLACEMENT_OFFICER_EMAIL,
+            directoryId: PLACEMENT_OFFICER_DIRECTORY_ID,
+          } as unknown as UserAccount,
           photoKey: null,
         };
       }
@@ -115,10 +124,10 @@ export class ChatRepository {
     if (!directory) {
       directory = {
         id: user.id,
-        fullName: user.loginId?.split("@")[0] || "Campus Recruiter",
-        role: "CAMPUS_ADMIN",
+        fullName: user.loginId?.split("@")[0] || CAMPUS_RECRUITER_NAME,
+        role: CAMPUS_ADMIN_ROLE,
         collegeEmail: user.loginId,
-        department: "Placement & Career Cell",
+        department: PLACEMENT_CELL_NAME,
       } as unknown as CampusDirectory;
     }
 
@@ -126,8 +135,8 @@ export class ChatRepository {
     return { directory, user, photoKey: profile?.photoKey ?? null };
   }
 
-  async findDirectoryUsersByUserIds(userIds: string[]): Promise<Map<string, { directory: CampusDirectory; photoKey: string | null }>> {
-    const map = new Map<string, { directory: CampusDirectory; photoKey: string | null }>();
+  async findDirectoryUsersByUserIds(userIds: string[]): Promise<ChatDirectoryProfileMap> {
+    const map: ChatDirectoryProfileMap = new Map();
     if (!userIds.length) return map;
 
     const users = await this.manager.getRepository(UserAccount).find({
@@ -136,15 +145,13 @@ export class ChatRepository {
     const dirIds = users.map((u) => u.directoryId).filter(Boolean);
     if (!dirIds.length) return map;
 
-    const [directories, profiles] = await Promise.all([
-      this.manager.getRepository(CampusDirectory).find({
-        where: { id: In(dirIds) },
-      }),
-      this.manager.getRepository(UserProfile).find({
-        where: { userId: In(userIds) },
-        select: ["id", "userId", "photoKey"],
-      }),
-    ]);
+    const directories = await this.manager.getRepository(CampusDirectory).find({
+      where: { id: In(dirIds) },
+    });
+    const profiles = await this.manager.getRepository(UserProfile).find({
+      where: { userId: In(userIds) },
+      select: ["id", "userId", "photoKey"],
+    });
     const dirMap = new Map(directories.map((d) => [d.id, d]));
     const photoMap = new Map(profiles.map((p) => [p.userId, p.photoKey]));
 
@@ -160,7 +167,7 @@ export class ChatRepository {
     return map;
   }
 
-  async searchDirectoryUsers(query: string, excludeUserId: string): Promise<Array<{ user: UserAccount; directory: CampusDirectory; photoKey: string | null }>> {
+  async searchDirectoryUsers(query: string, excludeUserId: string): Promise<ChatDirectoryUser[]> {
     const cleanQ = query.trim().toLowerCase();
     const dirQb = this.manager
       .getRepository(CampusDirectory)
@@ -172,7 +179,7 @@ export class ChatRepository {
       });
     }
 
-    dirQb.orderBy("d.fullName", "ASC").take(50);
+    dirQb.orderBy("d.fullName", "ASC").take(DIRECTORY_SEARCH_LIMIT);
     const directories = await dirQb.getMany();
     if (!directories.length) return [];
 
@@ -180,7 +187,7 @@ export class ChatRepository {
     const users = await this.manager.getRepository(UserAccount).find({
       where: {
         directoryId: In(dirIds),
-        status: "active" as any,
+        status: AccountStatus.ACTIVE,
       },
     });
 
@@ -200,7 +207,7 @@ export class ChatRepository {
       }
     });
 
-    const results: Array<{ user: UserAccount; directory: CampusDirectory; photoKey: string | null }> = [];
+    const results: ChatDirectoryUser[] = [];
     directories.forEach((d) => {
       const u = userMap.get(d.id);
       if (u) {

@@ -1,16 +1,32 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { randomUUID } from "crypto";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { redactSecrets } from "src/core/common/http/redact-secrets";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
 import { NotificationService } from "src/modules/notification/service/notification.service";
 import { ConnectDataService } from "./connect-data.service";
-import { CampusEvent } from "../entity/campus-event.model";
+import {
+  CLUB_FOUNDER_DEFAULT_DEPARTMENT,
+  CLUB_FOUNDER_FALLBACK_NAME,
+  CLUB_FOUNDER_ROLE,
+  CONNECT_MESSAGES,
+  CONNECT_NOTIFICATION_SCREEN,
+  DEFAULT_CLUBS,
+  DEFAULT_MEMBER_BATCH,
+  JOINED_MEMBER_DEPARTMENT,
+  JOINED_MEMBER_FALLBACK_NAME,
+  JOINED_MEMBER_ROLE,
+  PLACEMENT_ADMIN_LOOKUP_LIMIT,
+  PLACEMENT_ADMIN_ROLES,
+  SKILLS_SECTION_HEADING,
+  UNKNOWN_ACTOR_NAME,
+} from "../constants/connect.constants";
 import { CampusClub } from "../entity/campus-club.model";
-import { CampusOpportunity } from "../entity/campus-opportunity.model";
-import { CampusConnection, ConnectionStatus } from "../entity/campus-connection.model";
-import { EventStatus } from "../entity/enums/event-status.enum";
+import { ConnectionAction } from "../entity/enums/connection-action.enum";
+import { ConnectionStatus } from "../entity/enums/connection-status.enum";
+import { MemberConnectionStatus } from "../entity/enums/member-connection-status.enum";
 import { OpportunityType } from "../entity/enums/opportunity-type.enum";
 import { CreateEventReqDto } from "../dto/request/create-event.req.dto";
 import { CreateClubReqDto } from "../dto/request/create-club.req.dto";
@@ -19,689 +35,514 @@ import { CampusEventResDto } from "../dto/response/campus-event.res.dto";
 import { CampusClubResDto } from "../dto/response/campus-club.res.dto";
 import { CampusOpportunityResDto } from "../dto/response/campus-opportunity.res.dto";
 import { ConnectMemberResDto } from "../dto/response/connect-member.res.dto";
+import { ConnectionActionResDto } from "../dto/response/connection-action.res.dto";
 import { IncomingConnectionResDto } from "../dto/response/incoming-connection.res.dto";
+import {
+  buildClubAchievements,
+  buildInitials,
+  buildJoinedMemberInitials,
+  isSystemCreator,
+  resolveMemberConnectionStatus,
+} from "../helpers/connect-format.helper";
+import {
+  buildCreatorProfileMap,
+  buildMemberSearchFilter,
+  toPlacementAdminProfile,
+} from "../helpers/connect-member.helper";
+import { ConnectMapper } from "../mapper/connect.mapper";
+import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
+import { CampusConnection } from "../entity/campus-connection.model";
+import type {
+  ClubMemberItem,
+  ConnectionLookup,
+  MemberSearchOptions,
+} from "../types/connect.types";
 
 @Injectable()
 export class ConnectService {
+  private readonly logger = new Logger(ConnectService.name);
+
   constructor(
     private readonly data: ConnectDataService,
     private readonly tenantContext: TenantContextService,
     private readonly notifications: NotificationService,
   ) {}
 
-  private get namespace(): string {
-    return this.tenantContext.getTenantId();
-  }
-
-  private initials(name: string): string {
-    const parts = (name || "").trim().split(/\s+/).filter(Boolean);
-    if (!parts.length) return "U";
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-  }
-
-  private formatDate(date: Date): string {
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const d = new Date(date);
-    return `${months[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
-  }
-
-  private formatTime(date: Date): string {
-    const d = new Date(date);
-    return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
-  }
-
-  private toEventDto(e: CampusEvent): CampusEventResDto {
-    return {
-      id: e.id,
-      title: e.title,
-      description: e.description,
-      venue: e.venue,
-      startsAt: new Date(e.startsAt).toISOString(),
-      endsAt: new Date(e.endsAt).toISOString(),
-      capacity: e.capacity,
-      registeredCount: e.registeredCount,
-      bannerKey: e.bannerKey,
-      bannerUrl: null,
-      status: e.status,
-      formattedDate: this.formatDate(e.startsAt),
-      formattedTime: `${this.formatTime(e.startsAt)} - ${this.formatTime(e.endsAt)}`,
-      createdBy: e.createdBy,
-    };
-  }
-
   async getEvents(): Promise<CampusEventResDto[]> {
-    const list = await this.data.findEvents(this.namespace);
-    return list.map((e) => this.toEventDto(e));
+    try {
+      this.logger.debug("Loading campus events");
+      const namespace = this.tenantContext.getTenantId();
+      const list = await this.data.findEvents(namespace);
+      return list.map((event) => ConnectMapper.toEventResponse(event));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "ConnectService.getEvents", "Could not load events");
+    }
   }
 
   async createEvent(userId: string, body: CreateEventReqDto): Promise<CampusEventResDto> {
-    const startDate = new Date(body.startsAt);
-    const endDate = new Date(body.endsAt);
+    try {
+      this.logger.debug(`User ${userId} is publishing a campus event body=${JSON.stringify(redactSecrets(body))}`);
+      const namespace = this.tenantContext.getTenantId();
+      const startDate = new Date(body.startsAt);
+      const endDate = new Date(body.endsAt);
 
-    if (isNaN(startDate.getTime())) {
-      throw new BadRequestException("Invalid event start date/time");
-    }
-    if (isNaN(endDate.getTime())) {
-      throw new BadRequestException("Invalid event end date/time");
-    }
-    if (endDate <= startDate) {
-      throw new BadRequestException("Event end time must be after start time");
-    }
+      if (isNaN(startDate.getTime())) {
+        throw new HttpException(CONNECT_MESSAGES.INVALID_EVENT_START, HttpStatus.BAD_REQUEST);
+      }
+      if (isNaN(endDate.getTime())) {
+        throw new HttpException(CONNECT_MESSAGES.INVALID_EVENT_END, HttpStatus.BAD_REQUEST);
+      }
+      if (endDate <= startDate) {
+        throw new HttpException(CONNECT_MESSAGES.EVENT_END_BEFORE_START, HttpStatus.BAD_REQUEST);
+      }
 
-    const event = new CampusEvent();
-    event.id = randomUUID();
-    event.title = body.title.trim();
-    event.description = body.description.trim();
-    event.venue = body.venue.trim();
-    event.startsAt = startDate;
-    event.endsAt = endDate;
-    event.capacity = body.capacity ?? null;
-    event.registeredCount = 0;
-    event.bannerKey = body.bannerKey?.trim() || null;
-    event.status = EventStatus.UPCOMING;
-    event.createdBy = userId;
-
-    const saved = await this.data.createEvent(this.namespace, event);
-    return this.toEventDto(saved);
+      const event = ConnectMapper.toEventEntity(body, userId, startDate, endDate);
+      const saved = await this.data.createEvent(namespace, event);
+      return ConnectMapper.toEventResponse(saved);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.createEvent userId=${userId}`, "Could not publish the event");
+    }
   }
 
   async getClubs(userId?: string): Promise<CampusClubResDto[]> {
-    const list = await this.data.findClubs(this.namespace);
-    return list.map((c) => {
-      const members = Array.isArray(c.membersData) ? c.membersData : [];
-      const isJoined = Boolean(userId && members.some((m: any) => m.userId === userId));
-      const achievements = Array.isArray(c.achievementsData) ? c.achievementsData : [];
-      return {
-        id: c.id,
-        name: c.name,
-        category: c.category,
-        description: c.description,
-        overview: c.overview || null,
-        leadUserId: c.leadUserId,
-        leadName: c.leadName,
-        meetingSchedule: c.meetingSchedule,
-        roomOrVenue: c.roomOrVenue,
-        contactEmail: c.contactEmail,
-        memberCount: c.memberCount,
-        bannerKey: c.bannerKey,
-        status: c.status,
-        isJoined,
-        members,
-        achievements,
-      };
-    });
+    try {
+      this.logger.debug(`User ${userId} is loading campus clubs`);
+      const namespace = this.tenantContext.getTenantId();
+      const list = await this.loadActiveClubs(namespace);
+      return list.map((club) => this.toClubResponse(club, userId));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getClubs userId=${userId}`, "Could not load clubs");
+    }
   }
 
   async getClubDetails(clubId: string, userId?: string): Promise<CampusClubResDto> {
-    const club = await this.data.findClubById(this.namespace, clubId);
-    if (!club) {
-      throw new NotFoundException("Club not found");
+    try {
+      this.logger.debug(`User ${userId} is loading club ${clubId}`);
+      const namespace = this.tenantContext.getTenantId();
+      const club = await this.requireClub(namespace, clubId);
+      return this.toClubResponse(club, userId);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getClubDetails clubId=${clubId} userId=${userId}`, "Could not load the club");
     }
-
-    const members = Array.isArray(club.membersData) ? club.membersData : [];
-    const isJoined = Boolean(userId && members.some((m: any) => m.userId === userId));
-    const achievements = Array.isArray(club.achievementsData) ? club.achievementsData : [];
-
-    return {
-      id: club.id,
-      name: club.name,
-      category: club.category,
-      description: club.description,
-      overview: club.overview || null,
-      leadUserId: club.leadUserId,
-      leadName: club.leadName,
-      meetingSchedule: club.meetingSchedule,
-      roomOrVenue: club.roomOrVenue,
-      contactEmail: club.contactEmail,
-      memberCount: club.memberCount,
-      bannerKey: club.bannerKey,
-      status: club.status,
-      isJoined,
-      members,
-      achievements,
-    };
   }
 
   async toggleJoinClub(clubId: string, user: JwtPayload): Promise<CampusClubResDto> {
-    const club = await this.data.findClubById(this.namespace, clubId);
-    if (!club) {
-      throw new NotFoundException("Club not found");
-    }
+    try {
+      this.logger.debug(`User ${user.sub} is joining or leaving club ${clubId}`);
+      const namespace = this.tenantContext.getTenantId();
+      const club = await this.requireClub(namespace, clubId);
 
-    let members = Array.isArray(club.membersData) ? [...club.membersData] : [];
-    const index = members.findIndex((m: any) => m.userId === user.sub);
+      const members = Array.isArray(club.membersData) ? [...club.membersData] : [];
+      const index = members.findIndex((member) => member.userId === user.sub);
 
-    let isJoined: boolean;
-    if (index >= 0) {
-      // Leave club
-      members.splice(index, 1);
-      club.memberCount = Math.max(club.memberCount - 1, members.length);
-      isJoined = false;
-    } else {
-      // Join club
-      const userEmailPrefix = user.email ? user.email.split("@")[0] : "Student";
-      let fullName = userEmailPrefix;
-      let usn = null;
-
-      try {
-        const dirInfo = await this.data.findMemberById(this.namespace, user.sub);
-        if (dirInfo?.directory?.fullName) {
-          fullName = dirInfo.directory.fullName;
-          usn = dirInfo.directory.usn || null;
+      let isJoined: boolean;
+      if (index >= 0) {
+        members.splice(index, 1);
+        club.memberCount = Math.max(club.memberCount - 1, members.length);
+        isJoined = false;
+      } else {
+        let fullName = user.email ? user.email.split("@")[0] : JOINED_MEMBER_FALLBACK_NAME;
+        let usn: string | null = null;
+        const directory = await this.findDirectoryBestEffort(namespace, user.sub);
+        if (directory?.fullName) {
+          fullName = directory.fullName;
+          usn = directory.usn || null;
         }
-      } catch {
-        // Fallback to email name
+
+        members.push({
+          userId: user.sub,
+          fullName,
+          clubRole: JOINED_MEMBER_ROLE,
+          department: JOINED_MEMBER_DEPARTMENT,
+          batch: DEFAULT_MEMBER_BATCH,
+          usn,
+          initials: buildJoinedMemberInitials(fullName),
+          isLead: false,
+        });
+
+        club.memberCount = Math.max(club.memberCount + 1, members.length);
+        isJoined = true;
       }
 
-      const initials = fullName
-        .split(" ")
-        .map((p: string) => p.charAt(0))
-        .join("")
-        .slice(0, 2)
-        .toUpperCase();
-
-      members.push({
-        userId: user.sub,
-        fullName,
-        clubRole: "Active Member",
-        department: "Engineering",
-        batch: "2024",
-        usn,
-        initials,
-        isLead: false,
-      });
-
-      club.memberCount = Math.max(club.memberCount + 1, members.length);
-      isJoined = true;
+      club.membersData = members;
+      const saved = await this.data.saveClub(namespace, club);
+      const achievements = Array.isArray(saved.achievementsData) ? saved.achievementsData : [];
+      return ConnectMapper.toClubResponse(saved, isJoined, members, achievements);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.toggleJoinClub clubId=${clubId} userId=${user.sub}`, "Could not update your club membership");
     }
-
-    club.membersData = members;
-    const saved = await this.data.saveClub(this.namespace, club);
-    const achievements = Array.isArray(saved.achievementsData) ? saved.achievementsData : [];
-
-    return {
-      id: saved.id,
-      name: saved.name,
-      category: saved.category,
-      description: saved.description,
-      overview: saved.overview || null,
-      leadUserId: saved.leadUserId,
-      leadName: saved.leadName,
-      meetingSchedule: saved.meetingSchedule,
-      roomOrVenue: saved.roomOrVenue,
-      contactEmail: saved.contactEmail,
-      memberCount: saved.memberCount,
-      bannerKey: saved.bannerKey,
-      status: saved.status,
-      isJoined,
-      members,
-      achievements,
-    };
   }
 
   async createClub(userId: string, body: CreateClubReqDto): Promise<CampusClubResDto> {
-    let fullName = body.leadName?.trim() || "";
-    let usn: string | null = null;
-    let department = "Campus";
-    let batch = "2024";
-
     try {
-      const dirInfo = await this.data.findMemberById(this.namespace, userId);
-      if (dirInfo?.directory) {
-        if (!fullName) fullName = dirInfo.directory.fullName;
-        usn = dirInfo.directory.usn || null;
-        department = dirInfo.directory.department || department;
-        batch = dirInfo.directory.batch || batch;
+      this.logger.debug(`User ${userId} is creating a club body=${JSON.stringify(redactSecrets(body))}`);
+      const namespace = this.tenantContext.getTenantId();
+      let fullName = body.leadName?.trim() || "";
+      let usn: string | null = null;
+      let department = CLUB_FOUNDER_DEFAULT_DEPARTMENT;
+      let batch = DEFAULT_MEMBER_BATCH;
+
+      const directory = await this.findDirectoryBestEffort(namespace, userId);
+      if (directory) {
+        if (!fullName) fullName = directory.fullName;
+        usn = directory.usn || null;
+        department = directory.department || department;
+        batch = directory.batch || batch;
       }
-    } catch {
-      // Fallback
+
+      if (!fullName) {
+        fullName = CLUB_FOUNDER_FALLBACK_NAME;
+      }
+
+      const club = ConnectMapper.toClubEntity(body, userId, fullName);
+      club.achievementsData = buildClubAchievements(body.achievements, club.id);
+
+      const founderMember: ClubMemberItem = {
+        userId,
+        fullName,
+        clubRole: CLUB_FOUNDER_ROLE,
+        department,
+        batch,
+        usn,
+        initials: buildInitials(fullName),
+        isLead: true,
+      };
+      club.membersData = [founderMember];
+
+      const saved = await this.data.saveClub(namespace, club);
+      return ConnectMapper.toClubResponse(saved, true, club.membersData, saved.achievementsData || []);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.createClub userId=${userId}`, "Could not create the club");
     }
-
-    if (!fullName) {
-      fullName = "Campus Lead";
-    }
-
-    const club = new CampusClub();
-    club.id = `club-${randomUUID().slice(0, 8)}`;
-    club.name = body.name.trim();
-    club.category = body.category.trim();
-    club.description = body.description.trim();
-    club.overview = body.overview?.trim() || null;
-    club.leadUserId = userId;
-    club.leadName = fullName;
-    club.meetingSchedule = body.meetingSchedule?.trim() || null;
-    club.roomOrVenue = body.roomOrVenue?.trim() || null;
-    club.contactEmail = body.contactEmail?.trim() || null;
-    club.bannerKey = body.bannerKey?.trim() || null;
-    club.memberCount = 1;
-    club.status = "ACTIVE";
-    club.createdBy = userId;
-
-    if (typeof body.achievements === "string" && body.achievements.trim()) {
-      const rawText = body.achievements as string;
-      const lines = rawText.split("\n").map((l: string) => l.trim()).filter(Boolean);
-      club.achievementsData = lines.map((line: string) => ({
-        id: `ach-${randomUUID().slice(0, 8)}`,
-        clubId: club.id,
-        title: line.replace(/^[•\-\*]\s*/, ""),
-        description: "",
-        badgeText: "Milestone 🏆",
-        date: "2026",
-      }));
-    } else if (body.achievements && Array.isArray(body.achievements) && body.achievements.length > 0) {
-      club.achievementsData = body.achievements
-        .filter((a: any) => a && ((typeof a === "string" && a.trim()) || (typeof a === "object" && a.title && a.title.trim())))
-        .map((a: any) => {
-          if (typeof a === "string") {
-            return {
-              id: `ach-${randomUUID().slice(0, 8)}`,
-              clubId: club.id,
-              title: a.trim().replace(/^[•\-\*]\s*/, ""),
-              description: "",
-              badgeText: "Milestone 🏆",
-              date: "2026",
-            };
-          }
-          return {
-            id: `ach-${randomUUID().slice(0, 8)}`,
-            clubId: club.id,
-            title: a.title.trim(),
-            description: a.description?.trim() || "",
-            badgeText: a.badgeText?.trim() || "Milestone 🏆",
-            date: a.date?.trim() || "2026",
-          };
-        });
-    } else {
-      club.achievementsData = [];
-    }
-
-    const founderMember = {
-      userId,
-      fullName,
-      clubRole: "Club Founder & Lead",
-      department,
-      batch,
-      usn,
-      initials: this.initials(fullName),
-      isLead: true,
-    };
-    club.membersData = [founderMember];
-
-    const saved = await this.data.saveClub(this.namespace, club);
-
-    return {
-      id: saved.id,
-      name: saved.name,
-      category: saved.category,
-      description: saved.description,
-      overview: saved.overview || null,
-      leadUserId: saved.leadUserId,
-      leadName: saved.leadName,
-      meetingSchedule: saved.meetingSchedule,
-      roomOrVenue: saved.roomOrVenue,
-      contactEmail: saved.contactEmail,
-      memberCount: saved.memberCount,
-      bannerKey: saved.bannerKey,
-      status: saved.status,
-      isJoined: true,
-      members: club.membersData,
-      achievements: saved.achievementsData || [],
-    };
   }
 
   async getOpportunities(type?: OpportunityType): Promise<CampusOpportunityResDto[]> {
-    const list = await this.data.findOpportunities(this.namespace, type);
-    const userIds = Array.from(new Set(list.map((o) => o.createdBy).filter((id) => id && id !== "system")));
-    const [creatorMap, defaultAdmin] = await Promise.all([
-      this.data.findCreatorProfiles(this.namespace, userIds),
-      this.data.findDefaultPlacementAdmin(this.namespace),
-    ]);
+    try {
+      this.logger.debug(`Loading opportunities type=${type}`);
+      const namespace = this.tenantContext.getTenantId();
+      const list = await this.data.findOpportunities(namespace, type);
+      const userIds = Array.from(new Set(list.map((o) => o.createdBy).filter((id) => !isSystemCreator(id))));
+      const creatorRecords = await this.data.findCreatorRecords(namespace, userIds);
+      const creatorMap = buildCreatorProfileMap(creatorRecords);
+      const adminRecord = await this.data.findPlacementAdminRecord(namespace, PLACEMENT_ADMIN_ROLES, PLACEMENT_ADMIN_LOOKUP_LIMIT);
+      const defaultAdmin = toPlacementAdminProfile(adminRecord);
 
-    const fallbackAdminId = defaultAdmin?.id || "22222222-2222-4222-8222-222222222224";
-
-    return list.map((o) => {
-      const creator = creatorMap.get(o.createdBy);
-      const isSystem = !o.createdBy || o.createdBy === "system";
-      const resolvedCreatorId = isSystem ? fallbackAdminId : (o.createdBy || fallbackAdminId);
-      const resolvedName = creator?.fullName || (isSystem ? (defaultAdmin?.fullName || "Placement & Career Cell") : (o.company ? `${o.company} Recruiter` : "Campus Recruiter"));
-      const resolvedRole = creator?.role || (isSystem ? "CAMPUS_ADMIN" : "Recruiter");
-      const resolvedPhotoKey = creator?.photoKey || (isSystem ? defaultAdmin?.photoKey || null : null);
-      const resolvedEmail = creator?.email || (isSystem ? defaultAdmin?.email || null : null);
-
-      return {
-        id: o.id,
-        title: o.title,
-        company: o.company,
-        type: o.type,
-        location: o.location,
-        stipendOrSalary: o.stipendOrSalary,
-        description: o.description,
-        applyUrl: o.applyUrl,
-        deadline: o.deadline ? new Date(o.deadline).toISOString() : null,
-        createdBy: resolvedCreatorId,
-        creatorName: resolvedName,
-        creatorRole: resolvedRole,
-        creatorPhotoKey: resolvedPhotoKey,
-        creatorEmail: resolvedEmail,
-      };
-    });
+      return list.map((o) => ConnectMapper.toListedOpportunityResponse(o, creatorMap.get(o.createdBy), defaultAdmin));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getOpportunities type=${type}`, "Could not load opportunities");
+    }
   }
 
   async createOpportunity(userId: string, body: CreateOpportunityReqDto): Promise<CampusOpportunityResDto> {
-    let deadlineDate: Date | null = null;
-    if (body.deadline && body.deadline.trim()) {
-      deadlineDate = new Date(body.deadline.trim());
-      if (isNaN(deadlineDate.getTime())) {
-        deadlineDate = null;
+    try {
+      this.logger.debug(`User ${userId} is publishing an opportunity body=${JSON.stringify(redactSecrets(body))}`);
+      const namespace = this.tenantContext.getTenantId();
+      let deadlineDate: Date | null = null;
+      if (body.deadline && body.deadline.trim()) {
+        deadlineDate = new Date(body.deadline.trim());
+        if (isNaN(deadlineDate.getTime())) {
+          deadlineDate = null;
+        }
       }
+
+      let fullDescription = body.description.trim();
+      if (body.skillsAndEligibility && body.skillsAndEligibility.trim()) {
+        fullDescription += `\n\n${SKILLS_SECTION_HEADING}\n${body.skillsAndEligibility.trim()}`;
+      }
+
+      const opportunity = ConnectMapper.toOpportunityEntity(body, userId, fullDescription, deadlineDate);
+      const saved = await this.data.createOpportunity(namespace, opportunity);
+      const creatorRecords = await this.data.findCreatorRecords(namespace, [userId]);
+      const creator = buildCreatorProfileMap(creatorRecords).get(userId);
+
+      return ConnectMapper.toOpportunityResponse(saved, creator);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.createOpportunity userId=${userId}`, "Could not publish the opportunity");
     }
-
-    let fullDescription = body.description.trim();
-    if (body.skillsAndEligibility && body.skillsAndEligibility.trim()) {
-      fullDescription += `\n\nSkills & Eligibility:\n${body.skillsAndEligibility.trim()}`;
-    }
-
-    const opp = new CampusOpportunity();
-    opp.id = randomUUID();
-    opp.title = body.title.trim();
-    opp.company = body.company.trim();
-    opp.type = body.type;
-    opp.location = body.location.trim();
-    opp.stipendOrSalary = body.stipendOrSalary?.trim() || null;
-    opp.description = fullDescription;
-    opp.applyUrl = body.applyUrl?.trim() || null;
-    opp.deadline = deadlineDate;
-    opp.createdBy = userId;
-
-    const saved = await this.data.createOpportunity(this.namespace, opp);
-    const creatorProfiles = await this.data.findCreatorProfiles(this.namespace, [userId]);
-    const creator = creatorProfiles.get(userId);
-
-    return {
-      id: saved.id,
-      title: saved.title,
-      company: saved.company,
-      type: saved.type,
-      location: saved.location,
-      stipendOrSalary: saved.stipendOrSalary,
-      description: saved.description,
-      applyUrl: saved.applyUrl,
-      deadline: saved.deadline ? new Date(saved.deadline).toISOString() : null,
-      createdBy: saved.createdBy,
-      creatorName: creator?.fullName || null,
-      creatorRole: creator?.role || null,
-      creatorPhotoKey: creator?.photoKey || null,
-      creatorEmail: creator?.email || null,
-    };
   }
 
   async getMembers(
     currentUserId?: string,
-    options?: {
-      role?: string;
-      batch?: string;
-      query?: string;
-    },
+    options?: MemberSearchOptions,
   ): Promise<ConnectMemberResDto[]> {
-    const list = await this.data.searchMembers(this.namespace, options || {});
-    // Exclude the current user so they never see their own profile in discovery
-    const filteredList = currentUserId
-      ? list.filter((item) => item.user.id !== currentUserId)
-      : list;
+    try {
+      this.logger.debug(`User ${currentUserId} is searching members options=${JSON.stringify(redactSecrets(options ?? {}))}`);
+      const namespace = this.tenantContext.getTenantId();
+      const list = await this.data.searchMembers(namespace, buildMemberSearchFilter(options || {}));
+      // Exclude the current user so they never see their own profile in discovery
+      const filteredList = currentUserId
+        ? list.filter((item) => item.user.id !== currentUserId)
+        : list;
 
-    let connections: CampusConnection[] = [];
-    if (currentUserId) {
-      try {
-        connections = await this.data.findConnectionsForUser(this.namespace, currentUserId);
-      } catch {
-        connections = [];
-      }
-    }
-    const connectionMap = new Map<
-      string,
-      { status: string; connectionId: string; isRequester: boolean }
-    >();
-    connections.forEach((c) => {
-      const isRequester = c.requesterUserId === currentUserId;
-      const otherId = isRequester ? c.receiverUserId : c.requesterUserId;
-      connectionMap.set(otherId, {
-        status: c.status,
-        connectionId: c.id,
-        isRequester,
+      const connectionMap = currentUserId
+        ? await this.loadConnectionLookup(namespace, currentUserId)
+        : new Map<string, ConnectionLookup>();
+
+      return filteredList.map((record) => {
+        const connInfo = connectionMap.get(record.user.id);
+        const status = connInfo
+          ? resolveMemberConnectionStatus(connInfo.status, connInfo.isRequester)
+          : MemberConnectionStatus.NONE;
+        return ConnectMapper.toMemberResponse(record, status, connInfo?.connectionId ?? null);
       });
-    });
-
-    return filteredList.map(({ user, directory, profile }) => {
-      const email = directory.collegeEmail || null;
-      const handle = email
-        ? `@${email.split("@")[0]}`
-        : `@${directory.fullName.toLowerCase().replace(/\s+/g, "_")}`;
-
-      const connInfo = connectionMap.get(user.id);
-      let status: "NONE" | "PENDING" | "INCOMING_REQUEST" | "ACCEPTED" = "NONE";
-      if (connInfo) {
-        if (connInfo.status === ConnectionStatus.ACCEPTED) {
-          status = "ACCEPTED";
-        } else if (connInfo.status === ConnectionStatus.PENDING) {
-          status = connInfo.isRequester ? "PENDING" : "INCOMING_REQUEST";
-        }
-      }
-
-      return {
-        userId: user.id,
-        fullName: directory.fullName,
-        role: directory.role,
-        batch: directory.batch ? `Batch ${directory.batch}` : null,
-        department: directory.department,
-        initials: this.initials(directory.fullName),
-        photoKey: profile?.photoKey ?? null,
-        usn: directory.usn ?? null,
-        program: directory.program ?? "Bachelor of Technology",
-        email,
-        handle,
-        connectionId: connInfo?.connectionId ?? null,
-        connectionStatus: status,
-      };
-    });
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getMembers userId=${currentUserId}`, "Could not load members");
+    }
   }
 
   async getMemberById(
     currentUserId: string,
     targetUserId: string,
   ): Promise<ConnectMemberResDto> {
-    const member = await this.data.findMemberById(this.namespace, targetUserId);
-    if (!member) {
-      throw new NotFoundException("Member not found");
-    }
-
-    const { user, directory, profile } = member;
-    const email = directory.collegeEmail || null;
-    const handle = email
-      ? `@${email.split("@")[0]}`
-      : `@${directory.fullName.toLowerCase().replace(/\s+/g, "_")}`;
-
-    let status: "NONE" | "PENDING" | "INCOMING_REQUEST" | "ACCEPTED" = "NONE";
-    let connectionId: string | null = null;
     try {
-      const connection = await this.data.findConnection(
-        this.namespace,
-        currentUserId,
-        targetUserId,
-      );
-      if (connection) {
-        connectionId = connection.id;
-        if (connection.status === ConnectionStatus.ACCEPTED) {
-          status = "ACCEPTED";
-        } else if (connection.status === ConnectionStatus.PENDING) {
-          status = connection.requesterUserId === currentUserId ? "PENDING" : "INCOMING_REQUEST";
-        }
+      this.logger.debug(`User ${currentUserId} is loading member ${targetUserId}`);
+      const namespace = this.tenantContext.getTenantId();
+      const member = await this.data.findMemberById(namespace, targetUserId);
+      if (!member) {
+        throw new HttpException(CONNECT_MESSAGES.MEMBER_NOT_FOUND, HttpStatus.NOT_FOUND);
       }
-    } catch {
-      status = "NONE";
-    }
 
-    return {
-      userId: user.id,
-      fullName: directory.fullName,
-      role: directory.role,
-      batch: directory.batch ? `Batch ${directory.batch}` : null,
-      department: directory.department,
-      initials: this.initials(directory.fullName),
-      photoKey: profile?.photoKey ?? null,
-      usn: directory.usn ?? null,
-      program: directory.program ?? "Bachelor of Technology",
-      email,
-      handle,
-      connectionId,
-      connectionStatus: status,
-    };
+      let status = MemberConnectionStatus.NONE;
+      let connectionId: string | null = null;
+      try {
+        const connection = await this.data.findConnection(namespace, currentUserId, targetUserId);
+        if (connection) {
+          connectionId = connection.id;
+          status = resolveMemberConnectionStatus(connection.status, connection.requesterUserId === currentUserId);
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`Connection lookup failed between ${currentUserId} and ${targetUserId}; showing NONE: ${reason}`);
+        status = MemberConnectionStatus.NONE;
+      }
+
+      return ConnectMapper.toMemberResponse(member, status, connectionId);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getMemberById targetUserId=${targetUserId} userId=${currentUserId}`, "Could not load the member");
+    }
   }
 
   async connectWithMember(
     requesterId: string,
     receiverId: string,
-  ): Promise<{ status: string; message: string }> {
-    if (requesterId === receiverId) {
-      throw new BadRequestException("You cannot connect with yourself");
-    }
+  ): Promise<ConnectionActionResDto> {
+    try {
+      this.logger.debug(`User ${requesterId} is sending a connection request to ${receiverId}`);
+      const namespace = this.tenantContext.getTenantId();
+      if (requesterId === receiverId) {
+        throw new HttpException(CONNECT_MESSAGES.CANNOT_CONNECT_SELF, HttpStatus.BAD_REQUEST);
+      }
 
-    const target = await this.data.findMemberById(this.namespace, receiverId);
-    if (!target) {
-      throw new NotFoundException("Target member does not exist");
-    }
+      const target = await this.data.findMemberById(namespace, receiverId);
+      if (!target) {
+        throw new HttpException(CONNECT_MESSAGES.TARGET_MEMBER_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
 
-    const existing = await this.data.findConnection(
-      this.namespace,
-      requesterId,
-      receiverId,
-    );
-    if (existing) {
+      const existing = await this.data.findConnection(namespace, requesterId, receiverId);
+      if (existing) {
+        return {
+          status: existing.status,
+          message:
+            existing.status === ConnectionStatus.ACCEPTED
+              ? CONNECT_MESSAGES.ALREADY_CONNECTED
+              : CONNECT_MESSAGES.REQUEST_ALREADY_PENDING,
+        };
+      }
+
+      const conn = ConnectMapper.toConnectionEntity(requesterId, receiverId);
+      await this.data.saveConnection(namespace, conn);
+
+      const requester = await this.data.findMemberById(namespace, requesterId);
+      const requesterName = requester?.directory?.fullName || UNKNOWN_ACTOR_NAME;
+      void this.notifications.notify({
+        userIds: [receiverId],
+        category: NotificationCategory.CONNECT,
+        type: NotificationType.CONNECTION_REQUEST,
+        title: CONNECT_MESSAGES.NEW_REQUEST_TITLE,
+        body: `${requesterName} wants to connect with you`,
+        actorId: requesterId,
+        data: {
+          screen: CONNECT_NOTIFICATION_SCREEN,
+          connectionId: conn.id,
+          requesterUserId: requesterId,
+        },
+      });
+
       return {
-        status: existing.status,
-        message:
-          existing.status === ConnectionStatus.ACCEPTED
-            ? "Already connected"
-            : "Connection request already pending",
+        status: ConnectionStatus.PENDING,
+        message: CONNECT_MESSAGES.REQUEST_SENT,
       };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.connectWithMember requesterId=${requesterId} receiverId=${receiverId}`, "Could not send the connection request");
     }
-
-    const conn = new CampusConnection();
-    conn.id = randomUUID();
-    conn.requesterUserId = requesterId;
-    conn.receiverUserId = receiverId;
-    conn.status = ConnectionStatus.PENDING;
-
-    await this.data.saveConnection(this.namespace, conn);
-
-    const requester = await this.data.findMemberById(this.namespace, requesterId);
-    const requesterName = requester?.directory?.fullName || "Someone";
-    void this.notifications.notify({
-      userIds: [receiverId],
-      category: NotificationCategory.CONNECT,
-      type: NotificationType.CONNECTION_REQUEST,
-      title: "New connection request",
-      body: `${requesterName} wants to connect with you`,
-      actorId: requesterId,
-      data: {
-        screen: "connect",
-        connectionId: conn.id,
-        requesterUserId: requesterId,
-      },
-    });
-
-    return {
-      status: "PENDING",
-      message: "Connection request sent",
-    };
   }
 
   async getIncomingRequests(userId: string): Promise<IncomingConnectionResDto[]> {
-    const list = await this.data.findIncomingRequests(this.namespace, userId);
-    return list.map(({ connection, user, directory, profile }) => {
-      const email = directory.collegeEmail || null;
-      const handle = email
-        ? `@${email.split("@")[0]}`
-        : `@${directory.fullName.toLowerCase().replace(/\s+/g, "_")}`;
-
-      return {
-        connectionId: connection.id,
-        requesterUserId: user.id,
-        fullName: directory.fullName,
-        role: directory.role,
-        department: directory.department,
-        batch: directory.batch ? `Batch ${directory.batch}` : null,
-        program: directory.program ?? "Bachelor of Technology",
-        initials: this.initials(directory.fullName),
-        handle,
-        photoKey: profile?.photoKey ?? null,
-        createdAt: connection.createdAt ? new Date(connection.createdAt).toISOString() : new Date().toISOString(),
-      };
-    });
+    try {
+      this.logger.debug(`User ${userId} is loading incoming connection requests`);
+      const namespace = this.tenantContext.getTenantId();
+      const list = await this.data.findIncomingRequests(namespace, userId);
+      return list.map((record) => ConnectMapper.toIncomingRequestResponse(record));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getIncomingRequests userId=${userId}`, "Could not load connection requests");
+    }
   }
 
   async respondToConnectionRequest(
     userId: string,
     connectionId: string,
-    action: "ACCEPT" | "DECLINE",
-  ): Promise<{ status: string; message: string }> {
-    const conn = await this.data.findConnectionById(this.namespace, connectionId);
-    if (!conn) {
-      throw new NotFoundException("Connection request not found");
-    }
-    if (conn.receiverUserId !== userId) {
-      throw new BadRequestException("You are not the recipient of this connection request");
-    }
+    action: ConnectionAction,
+  ): Promise<ConnectionActionResDto> {
+    try {
+      this.logger.debug(`User ${userId} is responding to connection request ${connectionId} action=${action}`);
+      const namespace = this.tenantContext.getTenantId();
+      const conn = await this.data.findConnectionById(namespace, connectionId);
+      if (!conn) {
+        throw new HttpException(CONNECT_MESSAGES.CONNECTION_REQUEST_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      if (conn.receiverUserId !== userId) {
+        throw new HttpException(CONNECT_MESSAGES.NOT_CONNECTION_RECIPIENT, HttpStatus.BAD_REQUEST);
+      }
 
-    const nextStatus = action === "ACCEPT" ? ConnectionStatus.ACCEPTED : ConnectionStatus.REJECTED;
-    await this.data.updateConnectionStatus(this.namespace, connectionId, nextStatus);
+      const isAccepted = action === ConnectionAction.ACCEPT;
+      const nextStatus = isAccepted ? ConnectionStatus.ACCEPTED : ConnectionStatus.REJECTED;
+      await this.data.updateConnectionStatus(namespace, connectionId, nextStatus);
 
-    if (action === "ACCEPT") {
-      const accepter = await this.data.findMemberById(this.namespace, userId);
-      const accepterName = accepter?.directory?.fullName || "Someone";
-      void this.notifications.notify({
-        userIds: [conn.requesterUserId],
-        category: NotificationCategory.CONNECT,
-        type: NotificationType.CONNECTION_ACCEPTED,
-        title: "Connection accepted",
-        body: `${accepterName} accepted your connection request`,
-        actorId: userId,
-        data: {
-          screen: "connect",
-          connectionId: conn.id,
-          userId,
-        },
-      });
+      if (isAccepted) {
+        const accepter = await this.data.findMemberById(namespace, userId);
+        const accepterName = accepter?.directory?.fullName || UNKNOWN_ACTOR_NAME;
+        void this.notifications.notify({
+          userIds: [conn.requesterUserId],
+          category: NotificationCategory.CONNECT,
+          type: NotificationType.CONNECTION_ACCEPTED,
+          title: CONNECT_MESSAGES.REQUEST_ACCEPTED_TITLE,
+          body: `${accepterName} accepted your connection request`,
+          actorId: userId,
+          data: {
+            screen: CONNECT_NOTIFICATION_SCREEN,
+            connectionId: conn.id,
+            userId,
+          },
+        });
+      }
+
+      return {
+        status: nextStatus,
+        message: isAccepted ? CONNECT_MESSAGES.REQUEST_ACCEPTED : CONNECT_MESSAGES.REQUEST_DECLINED,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.respondToConnectionRequest connectionId=${connectionId} userId=${userId}`, "Could not respond to the connection request");
     }
-
-    return {
-      status: nextStatus,
-      message: action === "ACCEPT" ? "Connection accepted!" : "Connection declined",
-    };
   }
 
   async getMyConnections(userId: string): Promise<ConnectMemberResDto[]> {
-    const list = await this.data.findAcceptedConnections(this.namespace, userId);
-    return list.map(({ user, directory, profile }) => {
-      const email = directory.collegeEmail || null;
-      const handle = email
-        ? `@${email.split("@")[0]}`
-        : `@${directory.fullName.toLowerCase().replace(/\s+/g, "_")}`;
+    try {
+      this.logger.debug(`User ${userId} is loading their connection network`);
+      const namespace = this.tenantContext.getTenantId();
+      const list = await this.data.findAcceptedConnections(namespace, userId);
+      return list.map((record) => ConnectMapper.toMemberResponse(record, MemberConnectionStatus.ACCEPTED));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getMyConnections userId=${userId}`, "Could not load your connections");
+    }
+  }
 
-      return {
-        userId: user.id,
-        fullName: directory.fullName,
-        role: directory.role,
-        batch: directory.batch ? `Batch ${directory.batch}` : null,
-        department: directory.department,
-        initials: this.initials(directory.fullName),
-        photoKey: profile?.photoKey ?? null,
-        usn: directory.usn ?? null,
-        program: directory.program ?? "Bachelor of Technology",
-        email,
-        handle,
-        connectionStatus: "ACCEPTED",
-      };
-    });
+  async listAcceptedPeerUserIds(userId: string): Promise<string[]> {
+    try {
+      this.logger.debug(`Loading accepted connection peers of user ${userId}`);
+      const namespace = this.tenantContext.getTenantId();
+      const connections = await this.data.findAcceptedConnectionsForUser(namespace, userId);
+      return connections.map((conn) => (conn.requesterUserId === userId ? conn.receiverUserId : conn.requesterUserId));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.listAcceptedPeerUserIds userId=${userId}`, "Could not load your connections");
+    }
+  }
+
+  async listClubLeadUserIds(): Promise<string[]> {
+    try {
+      this.logger.debug("Loading club lead user ids");
+      const namespace = this.tenantContext.getTenantId();
+      const clubs = await this.data.findClubLeaders(namespace);
+      return clubs.map((club) => club.leadUserId).filter(Boolean) as string[];
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "ConnectService.listClubLeadUserIds", "Could not load club leads");
+    }
+  }
+
+  private toClubResponse(club: CampusClub, userId?: string): CampusClubResDto {
+    const members = Array.isArray(club.membersData) ? club.membersData : [];
+    const isJoined = Boolean(userId && members.some((member) => member.userId === userId));
+    const achievements = Array.isArray(club.achievementsData) ? club.achievementsData : [];
+    return ConnectMapper.toClubResponse(club, isJoined, members, achievements);
+  }
+
+  private async loadActiveClubs(namespace: string): Promise<CampusClub[]> {
+    try {
+      this.logger.debug(`Loading active clubs in namespace ${namespace}`);
+      const clubs = await this.data.findActiveClubs(namespace);
+      if (clubs.length > 0) return clubs;
+      this.logger.log(`No active clubs in namespace ${namespace}; seeding the default clubs`);
+      return await this.data.saveClubs(namespace, ConnectMapper.toClubSeedEntities(DEFAULT_CLUBS));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.loadActiveClubs namespace=${namespace}`, "Could not load clubs");
+    }
+  }
+
+  private async requireClub(namespace: string, clubId: string): Promise<CampusClub> {
+    try {
+      this.logger.debug(`Loading club ${clubId} in namespace ${namespace}`);
+      const club = await this.data.findClubById(namespace, clubId);
+      if (!club) {
+        throw new HttpException(CONNECT_MESSAGES.CLUB_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      return club;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.requireClub clubId=${clubId} namespace=${namespace}`, "Could not load the club");
+    }
+  }
+
+  /**
+   * Directory details are best-effort: a failed lookup returns null so joining or creating
+   * a club still works with fallback member details.
+   */
+  private async findDirectoryBestEffort(namespace: string, userId: string): Promise<CampusDirectory | null> {
+    try {
+      this.logger.debug(`Loading directory details of user ${userId} in namespace ${namespace}`);
+      try {
+        const member = await this.data.findMemberById(namespace, userId);
+        return member?.directory ?? null;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`Directory lookup failed for user ${userId}; using fallback member details: ${reason}`);
+        return null;
+      }
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.findDirectoryBestEffort userId=${userId} namespace=${namespace}`, "Could not load your directory details");
+    }
+  }
+
+  private async loadConnectionLookup(namespace: string, userId: string): Promise<Map<string, ConnectionLookup>> {
+    try {
+      this.logger.debug(`Loading connection lookup of user ${userId} in namespace ${namespace}`);
+      const connectionMap = new Map<string, ConnectionLookup>();
+      let connections: CampusConnection[] = [];
+      try {
+        connections = await this.data.findConnectionsForUser(namespace, userId);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`Connection lookup failed for user ${userId}; showing members without connection status: ${reason}`);
+      }
+      connections.forEach((c) => {
+        const isRequester = c.requesterUserId === userId;
+        const otherId = isRequester ? c.receiverUserId : c.requesterUserId;
+        connectionMap.set(otherId, {
+          status: c.status,
+          connectionId: c.id,
+          isRequester,
+        });
+      });
+      return connectionMap;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.loadConnectionLookup userId=${userId} namespace=${namespace}`, "Could not load members");
+    }
   }
 }

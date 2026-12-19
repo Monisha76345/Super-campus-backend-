@@ -1,0 +1,52 @@
+---
+description: Controllers, DTOs, mappers, Swagger, response envelope, and pagination for the backend API
+globs: src/**/controller/*.ts,src/**/dto/**/*.ts,src/**/mapper/*.ts,src/**/*.controller.ts,src/**/*.dto.ts,src/**/*.mapper.ts
+alwaysApply: false
+---
+
+# API conventions
+
+## Response envelope (do not change; the mobile app depends on it)
+
+Every endpoint returns `ApiResponseDto` from `src/core/common/dto/api-response.dto.ts`:
+
+```json
+{ "success": true, "message": "Success", "data": {}, "errorCode": null }
+```
+
+- Controllers: `return ApiResponseDto.success(result, "Outpass created");`
+- Errors: services throw `HttpException`; Nest returns its status and `message`, which the mobile `api-client` reads. Do not build error envelopes in controllers.
+- Lists with paging: the service returns `{ data, meta }` with `meta = PaginationMetaDto.from(totalItems, currentPage, itemsPerPage, itemCount)`. Query params `page` (default 1, min 1) and `limit` (default 20, min 1, max 100). Do not add paging to endpoints that return a full list today without updating the mobile app.
+
+## Controllers
+
+- Thin: read params/body/user, call one service method, wrap in `ApiResponseDto.success`, return.
+- `@ApiTags`, `@ApiBearerAuth`, `@ApiOperation({ summary })` and `@ApiResponse({ status, description, type })` on every endpoint.
+- Every endpoint documents each error status it can return with one `@ApiResponse({ status: HttpStatus.X, description: '...' })` per status, describing when it happens. Cover validation / `ParseUUIDPipe` (400), every `HttpException` the service can throw, and the `rethrowServiceError` fallback (500).
+- Auth is global (`JwtAuthGuard`); use `@Public()` to opt out, `@Roles(...)` + `RolesGuard` for role checks, `@CurrentUser()` for the caller. Never read the tenant in a controller; services use `TenantContextService`.
+- Validate UUID ids with `ParseUUIDPipe`.
+
+## DTOs
+
+- Request DTOs: `class-validator` + `class-transformer` on every field, `@ApiProperty` / `@ApiPropertyOptional`. Files `dto/request/<name>.req.dto.ts`, classes `CreateXxxReqDto`, `UpdateXxxReqDto`, `XxxListQueryDto`.
+- **Every** `class-validator` decorator on a request/query DTO field must include an explicit `{ message: '...' }`. No bare `@IsInt()`, `@IsString()`, `@MinLength(1)`, `@MaxLength(n)`, `@Min(n)`, `@Max(n)`, `@IsBoolean()`, `@IsEnum(...)`, `@Matches(...)`, etc. `@IsOptional()` and `@ValidateIf(...)` do not need a message.
+- Messages are plain, field-specific, and actionable (e.g. `'limit must be a whole number'`, `'reason must be at most 500 characters'`, `'passType must be OUTPASS or LEAVE'`). Never rely on the default class-validator wording.
+- Response DTOs: `dto/response/<name>.res.dto.ts`, class `XxxResDto`. Exact client shape, dates as ISO strings. Never return entities.
+- Do not change request or response field names without updating the mobile app (`supercampus_frontend`).
+
+```ts
+// BAD
+@IsInt()
+@Min(1)
+limit?: number;
+
+// GOOD
+@IsInt({ message: "limit must be a whole number" })
+@Min(1, { message: "limit must be at least 1" })
+limit?: number;
+```
+
+## Mappers
+
+- `mapper/<module>.mapper.ts` exports `XxxMapper` with pure static methods: `toResponse(entity, ...)`, `toEntity(dto, ...)`.
+- Services call mappers; no inline object mapping in services or controllers.

@@ -1,4 +1,5 @@
 import { ApiProperty } from "@nestjs/swagger";
+import { MemberConnectionStatus } from "../../entity/enums/member-connection-status.enum";
 
 export class ConnectMemberResDto {
   @ApiProperty()
@@ -37,6 +38,6 @@ export class ConnectMemberResDto {
   @ApiProperty({ nullable: true })
   connectionId?: string | null;
 
-  @ApiProperty({ default: "NONE" })
-  connectionStatus: "NONE" | "PENDING" | "INCOMING_REQUEST" | "ACCEPTED";
+  @ApiProperty({ enum: MemberConnectionStatus, default: MemberConnectionStatus.NONE })
+  connectionStatus: MemberConnectionStatus;
 }

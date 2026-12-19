@@ -1,31 +1,29 @@
 import { EntityManager } from "typeorm";
+import { ALL_FACILITIES } from "../constants/sports.constants";
 import { BookingStatus } from "../entity/enums/booking-status.enum";
 import { SportsBooking } from "../entity/sports-booking.model";
 import { SportsBookingPlayer } from "../entity/sports-booking-player.model";
 import { SportsFacilityClosure } from "../entity/sports-facility-closure.model";
 import { SportsFacility } from "../entity/sports-facility.model";
+import { FacilityFilters } from "../types/sports.types";
 
 export class SportsRepository {
   constructor(private readonly manager: EntityManager) {}
 
   // ---------------- Facilities ----------------
-  async findFacilities(options?: {
-    sportType?: string;
-    venueType?: string;
-    search?: string;
-  }): Promise<SportsFacility[]> {
+  async findFacilities(options?: FacilityFilters): Promise<SportsFacility[]> {
     const qb = this.manager
       .getRepository(SportsFacility)
       .createQueryBuilder("fac")
       .where("fac.isActive = 1");
 
-    if (options?.sportType && options.sportType.toUpperCase() !== "ALL") {
+    if (options?.sportType && options.sportType.toUpperCase() !== ALL_FACILITIES) {
       qb.andWhere("fac.sportType = :sportType", {
         sportType: options.sportType.toUpperCase(),
       });
     }
 
-    if (options?.venueType && options.venueType.toUpperCase() !== "ALL") {
+    if (options?.venueType && options.venueType.toUpperCase() !== ALL_FACILITIES) {
       qb.andWhere("fac.venueType = :venueType", {
         venueType: options.venueType.toUpperCase(),
       });
@@ -149,6 +147,17 @@ export class SportsRepository {
       .getMany();
   }
 
+  async findPlayersByBookingIds(bookingIds: string[]): Promise<SportsBookingPlayer[]> {
+    if (!bookingIds.length) return [];
+    return this.manager
+      .getRepository(SportsBookingPlayer)
+      .createQueryBuilder("p")
+      .where("p.bookingId IN (:...bookingIds)", { bookingIds })
+      .orderBy("p.role", "ASC")
+      .addOrderBy("p.joinedAt", "ASC")
+      .getMany();
+  }
+
   async findPlayer(
     bookingId: string,
     userId: string,
@@ -170,6 +179,10 @@ export class SportsRepository {
     return this.manager.getRepository(SportsBookingPlayer).save(player);
   }
 
+  async savePlayers(players: SportsBookingPlayer[]): Promise<SportsBookingPlayer[]> {
+    return this.manager.getRepository(SportsBookingPlayer).save(players);
+  }
+
   // ---------------- Closures ----------------
   async findClosuresForFacilityDate(
     facilityId: string,
@@ -183,8 +196,8 @@ export class SportsRepository {
       .getMany();
   }
 
-  async saveClosure(closure: SportsFacilityClosure): Promise<SportsFacilityClosure> {
-    return this.manager.getRepository(SportsFacilityClosure).save(closure);
+  async saveClosures(closures: SportsFacilityClosure[]): Promise<SportsFacilityClosure[]> {
+    return this.manager.getRepository(SportsFacilityClosure).save(closures);
   }
 
   async findClosures(
@@ -195,7 +208,7 @@ export class SportsRepository {
       .getRepository(SportsFacilityClosure)
       .createQueryBuilder("c");
 
-    if (facilityId && facilityId !== "ALL") {
+    if (facilityId && facilityId !== ALL_FACILITIES) {
       qb.andWhere("c.facilityId = :facilityId", { facilityId });
     }
     if (closureDate) {
@@ -216,7 +229,7 @@ export class SportsRepository {
       .from(SportsFacilityClosure)
       .where("closureDate = :closureDate", { closureDate });
 
-    if (facilityId !== "ALL") {
+    if (facilityId !== ALL_FACILITIES) {
       qb.andWhere("facilityId = :facilityId", { facilityId });
     }
 

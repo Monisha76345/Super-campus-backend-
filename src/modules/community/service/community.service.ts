@@ -1,25 +1,36 @@
-import {
-  ForbiddenException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { redactSecrets } from "src/core/common/http/redact-secrets";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
-import { AddCommentDto } from "../dto/add-comment.dto";
+import { ConnectService } from "src/modules/connect/service/connect.service";
+import {
+  FEED_DEFAULT_LIMIT,
+  FEED_DEFAULT_PAGE,
+  POST_DELETE_FORBIDDEN_MESSAGE,
+  POST_NOT_FOUND_MESSAGE,
+} from "../constants/community.constants";
+import { AddCommentDto } from "../dto/request/add-comment.req.dto";
+import { CreatePostDto } from "../dto/request/create-post.req.dto";
+import { PostQueryDto } from "../dto/request/post-query.req.dto";
 import {
   CommunityPostResDto,
   MySubmissionsResDto,
-} from "../dto/community-post.res.dto";
-import { CreatePostDto } from "../dto/create-post.dto";
-import { PostQueryDto } from "../dto/post-query.dto";
+} from "../dto/response/community-post.res.dto";
+import { PostLikeResDto } from "../dto/response/post-like.res.dto";
+import { CommunityPost } from "../entity/community-post.model";
+import { CommunityFeedTab } from "../entity/enums/community-feed-tab.enum";
+import { PostStatus } from "../entity/enums/post-status.enum";
 import {
-  CommunityPost,
-  PostCommentItem,
-  PostStatus,
-  PostVisibility,
-} from "../entity/community-post.model";
+  buildAuthorDirectoryInfo,
+  isCommunityAdmin,
+  resolveAuthorIdentity,
+  resolveAuthorRole,
+  resolveCommentAuthorName,
+} from "../helpers/community-author.helper";
+import { CommunityMapper } from "../mapper/community.mapper";
+import type { AuthorDirectoryInfo, CommunityFeedFilter } from "../types/community.types";
 import { CommunityDataService } from "./community-data.service";
 
 @Injectable()
@@ -29,170 +40,116 @@ export class CommunityService {
   constructor(
     private readonly data: CommunityDataService,
     private readonly tenantContext: TenantContextService,
+    private readonly connect: ConnectService,
   ) {}
 
-  private mapToDto(post: CommunityPost, currentUserId: string): CommunityPostResDto {
-    const likedList = Array.isArray(post.likedUserIds) ? post.likedUserIds : [];
-    const commentsList = Array.isArray(post.comments) ? post.comments : [];
-    const media = Array.isArray(post.mediaUrls) ? post.mediaUrls : [];
-
-    // If authorName is in loginId format (e.g. 1nt22ec012.kavya), extract proper name
-    let displayName = post.authorName;
-    let displayHandle = post.authorHandle;
-
-    if (displayName && displayName.includes(".")) {
-      const parts = displayName.split(".");
-      if (parts.length > 1 && /^[0-9][a-zA-Z]{2}[0-9]{2}/i.test(parts[0])) {
-        const raw = parts.slice(1).join(" ");
-        displayName = raw.charAt(0).toUpperCase() + raw.slice(1);
-        if (!displayHandle) {
-          displayHandle = `@${post.authorName.toLowerCase()}`;
-        }
-      }
-    }
-
-    return {
-      id: post.id,
-      campusId: post.campusId,
-      authorId: post.authorId,
-      authorName: displayName,
-      authorRole: post.authorRole,
-      authorHandle: displayHandle,
-      authorAvatar: post.authorAvatar,
-      content: post.content,
-      mediaUrls: media,
-      visibility: post.visibility,
-      status: post.status,
-      rejectionReason: post.rejectionReason,
-      likeCount: post.likeCount || likedList.length,
-      commentCount: post.commentCount || commentsList.length,
-      isLikedByMe: likedList.includes(currentUserId),
-      comments: commentsList,
-      createdAt: post.createdAt ? new Date(post.createdAt).toISOString() : new Date().toISOString(),
-      updatedAt: post.updatedAt ? new Date(post.updatedAt).toISOString() : new Date().toISOString(),
-    };
-  }
-
   async createPost(user: JwtPayload, dto: CreatePostDto): Promise<CommunityPostResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const postId = randomUUID();
-
-    let authorName = "Campus Member";
-    let authorHandle = user.email ? `@${user.email.split("@")[0]}` : null;
-
     try {
-      const authorInfo = await this.data.findAuthorDirectoryInfo(namespace, user.sub);
-      if (authorInfo?.fullName) {
-        authorName = authorInfo.fullName;
-        if (authorInfo.loginId) {
-          authorHandle = `@${authorInfo.loginId.split("@")[0]}`;
-        }
-      } else {
-        const emailPrefix = user.email?.split("@")[0] || "Campus Member";
-        if (emailPrefix.includes(".")) {
-          const parts = emailPrefix.split(".");
-          const raw = parts.slice(1).join(" ");
-          authorName = raw.charAt(0).toUpperCase() + raw.slice(1);
-        } else {
-          authorName = emailPrefix;
-        }
+      this.logger.debug(`User ${user.sub} is creating a community post body=${JSON.stringify(redactSecrets(dto))}`);
+      const namespace = this.tenantContext.getTenantId();
+
+      let authorInfo: AuthorDirectoryInfo | null = null;
+      try {
+        authorInfo = await this.findAuthorDirectoryInfo(namespace, user.sub);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`Author lookup failed for user ${user.sub}; using the email-based name instead: ${reason}`);
       }
-    } catch {
-      authorName = user.email?.split("@")[0] || "Campus Member";
+      const { authorName, authorHandle } = resolveAuthorIdentity(authorInfo, user.email);
+
+      const post = CommunityMapper.toNewPostEntity(dto, {
+        id: randomUUID(),
+        campusId: namespace,
+        authorId: user.sub,
+        authorName,
+        authorRole: resolveAuthorRole(user.roles),
+        authorHandle,
+      });
+
+      const saved = await this.data.savePost(namespace, post);
+      this.logger.log(`Created community post ${saved.id} by author ${user.sub}`);
+      return CommunityMapper.toResponse(saved, user.sub);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.createPost userId=${user.sub}`, "Could not create the post");
     }
-    const authorRole = Array.isArray(user.roles) && user.roles.length > 0 ? user.roles[0] : "STUDENT";
-
-    const post = new CommunityPost();
-    post.id = postId;
-    post.campusId = namespace;
-    post.authorId = user.sub;
-    post.authorName = authorName;
-    post.authorRole = authorRole;
-    post.authorHandle = authorHandle;
-    post.authorAvatar = null;
-    post.content = dto.content.trim();
-    post.mediaUrls = dto.mediaUrls && dto.mediaUrls.length > 0 ? dto.mediaUrls : [];
-    post.visibility = dto.visibility || PostVisibility.CAMPUS;
-    post.status = PostStatus.APPROVED; // Direct publish for seamless engagement
-    post.rejectionReason = null;
-    post.likeCount = 0;
-    post.likedUserIds = [];
-    post.commentCount = 0;
-    post.comments = [];
-    post.createdBy = user.sub;
-    post.updatedBy = user.sub;
-
-    const saved = await this.data.savePost(namespace, post);
-    this.logger.log(`Created community post ${saved.id} by author ${user.sub}`);
-    return this.mapToDto(saved, user.sub);
   }
 
   async getFeed(user: JwtPayload, query: PostQueryDto): Promise<CommunityPostResDto[]> {
-    const namespace = this.tenantContext.getTenantId();
-    const limit = query.limit || 20;
-    const page = query.page || 1;
-    const offset = (page - 1) * limit;
+    try {
+      this.logger.debug(`User ${user.sub} is loading the community feed query=${JSON.stringify(redactSecrets(query))}`);
+      const namespace = this.tenantContext.getTenantId();
+      const limit = query.limit || FEED_DEFAULT_LIMIT;
+      const page = query.page || FEED_DEFAULT_PAGE;
+      const offset = (page - 1) * limit;
 
-    const posts = await this.data.findFeedPosts(namespace, limit, offset, query.tab, user.sub);
-    return posts.map((post) => this.mapToDto(post, user.sub));
+      const filter = await this.buildFeedFilter(query.tab, user.sub);
+      const posts = await this.data.findFeedPosts(namespace, limit, offset, filter);
+      return posts.map((post) => CommunityMapper.toResponse(post, user.sub));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.getFeed userId=${user.sub} tab=${query.tab}`, "Could not load the feed");
+    }
   }
 
   async getMySubmissions(user: JwtPayload): Promise<MySubmissionsResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const posts = await this.data.findMySubmissions(namespace, user.sub);
+    try {
+      this.logger.debug(`User ${user.sub} is loading their community submissions`);
+      const namespace = this.tenantContext.getTenantId();
+      const posts = await this.data.findMySubmissions(namespace, user.sub);
 
-    let pendingCount = 0;
-    let approvedCount = 0;
-    let rejectedCount = 0;
+      let pendingCount = 0;
+      let approvedCount = 0;
+      let rejectedCount = 0;
 
-    const dtos = posts.map((post) => {
-      if (post.status === PostStatus.PENDING_APPROVAL) pendingCount++;
-      else if (post.status === PostStatus.APPROVED) approvedCount++;
-      else if (post.status === PostStatus.REJECTED) rejectedCount++;
+      const dtos = posts.map((post) => {
+        if (post.status === PostStatus.PENDING_APPROVAL) pendingCount++;
+        else if (post.status === PostStatus.APPROVED) approvedCount++;
+        else if (post.status === PostStatus.REJECTED) rejectedCount++;
 
-      return this.mapToDto(post, user.sub);
-    });
+        return CommunityMapper.toResponse(post, user.sub);
+      });
 
-    return {
-      pendingCount,
-      approvedCount,
-      rejectedCount,
-      posts: dtos,
-    };
+      return {
+        pendingCount,
+        approvedCount,
+        rejectedCount,
+        posts: dtos,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.getMySubmissions userId=${user.sub}`, "Could not load your submissions");
+    }
   }
 
-  async toggleLike(
-    user: JwtPayload,
-    postId: string,
-  ): Promise<{ likeCount: number; isLikedByMe: boolean }> {
-    const namespace = this.tenantContext.getTenantId();
-    const post = await this.data.findPostById(namespace, postId);
-    if (!post) {
-      throw new NotFoundException("Post not found");
+  async toggleLike(user: JwtPayload, postId: string): Promise<PostLikeResDto> {
+    try {
+      this.logger.debug(`User ${user.sub} is toggling a like on community post ${postId}`);
+      const namespace = this.tenantContext.getTenantId();
+      const post = await this.requirePost(namespace, postId);
+
+      const likedList = Array.isArray(post.likedUserIds) ? [...post.likedUserIds] : [];
+      const index = likedList.indexOf(user.sub);
+      let isLikedByMe: boolean;
+
+      if (index >= 0) {
+        likedList.splice(index, 1);
+        isLikedByMe = false;
+      } else {
+        likedList.push(user.sub);
+        isLikedByMe = true;
+      }
+
+      post.likedUserIds = likedList;
+      post.likeCount = likedList.length;
+      post.updatedBy = user.sub;
+
+      await this.data.savePost(namespace, post);
+
+      return {
+        likeCount: post.likeCount,
+        isLikedByMe,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.toggleLike postId=${postId} userId=${user.sub}`, "Could not update the like");
     }
-
-    const likedList = Array.isArray(post.likedUserIds) ? [...post.likedUserIds] : [];
-    const index = likedList.indexOf(user.sub);
-    let isLikedByMe: boolean;
-
-    if (index >= 0) {
-      likedList.splice(index, 1);
-      isLikedByMe = false;
-    } else {
-      likedList.push(user.sub);
-      isLikedByMe = true;
-    }
-
-    post.likedUserIds = likedList;
-    post.likeCount = likedList.length;
-    post.updatedBy = user.sub;
-
-    await this.data.savePost(namespace, post);
-
-    return {
-      likeCount: post.likeCount,
-      isLikedByMe,
-    };
   }
 
   async addComment(
@@ -200,62 +157,93 @@ export class CommunityService {
     postId: string,
     dto: AddCommentDto,
   ): Promise<CommunityPostResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const post = await this.data.findPostById(namespace, postId);
-    if (!post) {
-      throw new NotFoundException("Post not found");
+    try {
+      this.logger.debug(`User ${user.sub} is commenting on community post ${postId} body=${JSON.stringify(redactSecrets(dto))}`);
+      const namespace = this.tenantContext.getTenantId();
+      const post = await this.requirePost(namespace, postId);
+
+      const commentsList = Array.isArray(post.comments) ? [...post.comments] : [];
+      commentsList.push(
+        CommunityMapper.toCommentItem(user.sub, resolveCommentAuthorName(user.email), resolveAuthorRole(user.roles), dto.content),
+      );
+      post.comments = commentsList;
+      post.commentCount = commentsList.length;
+      post.updatedBy = user.sub;
+
+      const saved = await this.data.savePost(namespace, post);
+      return CommunityMapper.toResponse(saved, user.sub);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.addComment postId=${postId} userId=${user.sub}`, "Could not add the comment");
     }
-
-    const commentsList = Array.isArray(post.comments) ? [...post.comments] : [];
-    const authorName =
-      (user as any).fullName ||
-      (user as any).name ||
-      user.email?.split("@")[0] ||
-      "Campus Member";
-    const authorRole = Array.isArray(user.roles) && user.roles.length > 0 ? user.roles[0] : "STUDENT";
-
-    const newComment: PostCommentItem = {
-      id: randomUUID(),
-      authorId: user.sub,
-      authorName,
-      authorRole,
-      authorAvatar: null,
-      content: dto.content.trim(),
-      createdAt: new Date().toISOString(),
-    };
-
-    commentsList.push(newComment);
-    post.comments = commentsList;
-    post.commentCount = commentsList.length;
-    post.updatedBy = user.sub;
-
-    const saved = await this.data.savePost(namespace, post);
-    return this.mapToDto(saved, user.sub);
   }
 
   async deletePost(user: JwtPayload, postId: string): Promise<void> {
-    const namespace = this.tenantContext.getTenantId();
-    const post = await this.data.findPostById(namespace, postId);
-    if (!post) {
-      throw new NotFoundException("Post not found");
+    try {
+      this.logger.debug(`User ${user.sub} is deleting community post ${postId}`);
+      const namespace = this.tenantContext.getTenantId();
+      const post = await this.requirePost(namespace, postId);
+
+      const isAuthor = post.authorId === user.sub;
+      if (!isAuthor && !isCommunityAdmin(user.roles)) {
+        throw new HttpException(POST_DELETE_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
+      }
+
+      await this.data.softDelete(namespace, postId, user.sub);
+      this.logger.log(`Soft deleted community post ${postId} by ${user.sub}`);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.deletePost postId=${postId} userId=${user.sub}`, "Could not delete the post");
     }
+  }
 
-    const isAuthor = post.authorId === user.sub;
-    const roles = (user.roles || []).map((r) => String(r).toLowerCase().replace(/[-_]/g, ""));
-    const singleRole = ((user as any).role || "").toLowerCase().replace(/[-_]/g, "");
-    const isAdmin =
-      roles.includes("admin") ||
-      roles.includes("campusadmin") ||
-      roles.includes("superadmin") ||
-      singleRole === "admin" ||
-      singleRole === "campusadmin" ||
-      singleRole === "superadmin";
-
-    if (!isAuthor && !isAdmin) {
-      throw new ForbiddenException("You do not have permission to delete this post");
+  private async requirePost(namespace: string, postId: string): Promise<CommunityPost> {
+    try {
+      this.logger.debug(`Loading community post ${postId} in namespace ${namespace}`);
+      const post = await this.data.findPostById(namespace, postId);
+      if (!post) {
+        throw new HttpException(POST_NOT_FOUND_MESSAGE, HttpStatus.NOT_FOUND);
+      }
+      return post;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.requirePost postId=${postId} namespace=${namespace}`, "Could not load the post");
     }
+  }
 
-    await this.data.softDelete(namespace, postId, user.sub);
-    this.logger.log(`Soft deleted community post ${postId} by ${user.sub}`);
+  private async findAuthorDirectoryInfo(namespace: string, userId: string): Promise<AuthorDirectoryInfo | null> {
+    try {
+      this.logger.debug(`Loading directory info for author ${userId} in namespace ${namespace}`);
+      const account = await this.data.findAuthorAccount(namespace, userId);
+      return account ? buildAuthorDirectoryInfo(account) : null;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.findAuthorDirectoryInfo userId=${userId} namespace=${namespace}`, "Could not load the post author");
+    }
+  }
+
+  private async buildFeedFilter(tab: string | undefined, userId: string): Promise<CommunityFeedFilter> {
+    try {
+      this.logger.debug(`Building community feed filter for user ${userId} tab=${tab}`);
+      if (tab === CommunityFeedTab.FOLLOWING && userId) {
+        try {
+          const peerIds = await this.connect.listAcceptedPeerUserIds(userId);
+          return { authorIds: Array.from(new Set([userId, ...peerIds])) };
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          this.logger.warn(`Connection lookup failed for user ${userId}; showing only their own posts: ${reason}`);
+          return { authorIds: [userId] };
+        }
+      }
+      if (tab === CommunityFeedTab.CLUBS) {
+        try {
+          const leadUserIds = await this.connect.listClubLeadUserIds();
+          return { clubLeadUserIds: leadUserIds };
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          this.logger.warn(`Club lead lookup failed; filtering club posts by keyword only: ${reason}`);
+          return { useClubKeywordFallback: true };
+        }
+      }
+      return {};
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.buildFeedFilter userId=${userId} tab=${tab}`, "Could not load the feed");
+    }
   }
 }

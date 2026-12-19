@@ -1,6 +1,6 @@
 import { Column, Entity, PrimaryColumn } from "typeorm";
 import { BaseCamelCase } from "src/core/models/base.model";
-import { PlayerRole } from "./enums/booking-status.enum";
+import { PlayerRole } from "./enums/player-role.enum";
 
 @Entity({ name: "sports_booking_players" })
 export class SportsBookingPlayer extends BaseCamelCase {

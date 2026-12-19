@@ -1,0 +1,21 @@
+---
+description: Code quality interaction guidelines for the agent
+alwaysApply: true
+---
+
+# Code Quality Guidelines
+
+- Always verify information before presenting it. Do not speculate without evidence.
+- Make changes file by file.
+- Never use apologies.
+- Avoid giving feedback about understanding in comments or documentation.
+- Don't suggest whitespace-only changes.
+- Don't summarize changes made.
+- Don't invent changes other than what's explicitly requested.
+- Don't ask for confirmation of information already in context.
+- Preserve existing unrelated code and structures.
+- Provide all edits for the same file in a single chunk.
+- Don't ask the user to verify implementations visible in context.
+- Don't suggest updates when no modifications are needed.
+- Always provide links to real files, not placeholder paths.
+- Don't show or discuss the current implementation unless specifically requested.

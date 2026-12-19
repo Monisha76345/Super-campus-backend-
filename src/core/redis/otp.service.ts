@@ -1,101 +1,133 @@
 import { randomBytes, randomInt } from "crypto";
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
+import { rethrowServiceError } from "src/core/common/http/service-error";
+import {
+  ACTIVATION_KEY_PREFIX,
+  OTP_DIGITS,
+  OTP_KEY_PREFIX,
+  OTP_MAX_ATTEMPTS,
+  OTP_TOKEN_BYTES,
+  OTP_TOKEN_TTL_SECONDS,
+  OTP_TTL_SECONDS,
+  OTP_UPPER_BOUND,
+  PASSWORD_RESET_KEY_PREFIX,
+} from "./constants/otp.constants";
 import { RedisService } from "./redis.service";
-
-const OTP_TTL_SECONDS = 300;
-const TOKEN_TTL_SECONDS = 900;
-const MAX_ATTEMPTS = 5;
-
-interface OtpRecord {
-  otp: string;
-  attempts: number;
-  personalEmail?: string;
-}
-
-export interface ActivationClaim {
-  tenantId: string;
-  directoryId: string;
-  email: string;
-}
-
-export interface PasswordResetClaim {
-  tenantId: string;
-  userId: string;
-  directoryId: string;
-  email: string;
-}
+import { ActivationClaim, OtpRecord, PasswordResetClaim } from "./types/otp.types";
 
 @Injectable()
 export class OtpService {
+  private readonly logger = new Logger(OtpService.name);
+
   constructor(private readonly redis: RedisService) {}
 
   async issue(key: string, personalEmail?: string): Promise<string> {
-    const otp = randomInt(0, 1_000_000).toString().padStart(6, "0");
-    const record: OtpRecord = { otp, attempts: 0, personalEmail };
-    await this.redis.set(this.otpKey(key), record, OTP_TTL_SECONDS);
-    return otp;
+    try {
+      this.logger.debug(`Issuing a verification code for key=${key}`);
+      const otp = randomInt(0, OTP_UPPER_BOUND).toString().padStart(OTP_DIGITS, "0");
+      const record: OtpRecord = { otp, attempts: 0, personalEmail };
+      await this.redis.set(this.otpKey(key), record, OTP_TTL_SECONDS);
+      return otp;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `OtpService.issue key=${key}`, "Could not create a verification code");
+    }
   }
 
   async check(key: string, otp: string, personalEmail?: string): Promise<boolean> {
-    const record = await this.redis.get<OtpRecord>(this.otpKey(key));
-    if (!record) {
-      return false;
-    }
-    if (personalEmail && record.personalEmail && record.personalEmail !== personalEmail) {
-      return false;
-    }
-    if (record.otp !== otp) {
-      record.attempts += 1;
-      if (record.attempts >= MAX_ATTEMPTS) {
-        await this.redis.del(this.otpKey(key));
-      } else {
-        await this.redis.set(this.otpKey(key), record, OTP_TTL_SECONDS);
+    try {
+      this.logger.debug(`Checking a verification code for key=${key}`);
+      const record = await this.redis.get<OtpRecord>(this.otpKey(key));
+      if (!record) {
+        return false;
       }
-      return false;
+      if (personalEmail && record.personalEmail && record.personalEmail !== personalEmail) {
+        return false;
+      }
+      if (record.otp !== otp) {
+        record.attempts += 1;
+        if (record.attempts >= OTP_MAX_ATTEMPTS) {
+          await this.redis.del(this.otpKey(key));
+        } else {
+          await this.redis.set(this.otpKey(key), record, OTP_TTL_SECONDS);
+        }
+        return false;
+      }
+      await this.redis.del(this.otpKey(key));
+      return true;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `OtpService.check key=${key}`, "Could not verify the code");
     }
-    await this.redis.del(this.otpKey(key));
-    return true;
   }
 
   async saveActivation(claim: ActivationClaim): Promise<string> {
-    const token = randomBytes(32).toString("hex");
-    await this.redis.set(this.activationKey(token), claim, TOKEN_TTL_SECONDS);
-    return token;
+    try {
+      this.logger.debug(`Saving activation claim tenantId=${claim.tenantId} directoryId=${claim.directoryId}`);
+      const token = randomBytes(OTP_TOKEN_BYTES).toString("hex");
+      await this.redis.set(this.activationKey(token), claim, OTP_TOKEN_TTL_SECONDS);
+      return token;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `OtpService.saveActivation tenantId=${claim.tenantId} directoryId=${claim.directoryId}`,
+        "Could not start account activation",
+      );
+    }
   }
 
   async takeActivation(token: string): Promise<ActivationClaim | null> {
-    const claim = await this.redis.get<ActivationClaim>(this.activationKey(token));
-    if (!claim) {
-      return null;
+    try {
+      this.logger.debug("Redeeming an activation token");
+      const claim = await this.redis.get<ActivationClaim>(this.activationKey(token));
+      if (!claim) {
+        return null;
+      }
+      await this.redis.del(this.activationKey(token));
+      return claim;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "OtpService.takeActivation", "Could not read the activation request");
     }
-    await this.redis.del(this.activationKey(token));
-    return claim;
   }
 
   async savePasswordReset(claim: PasswordResetClaim): Promise<string> {
-    const token = randomBytes(32).toString("hex");
-    await this.redis.set(this.resetKey(token), claim, TOKEN_TTL_SECONDS);
-    return token;
+    try {
+      this.logger.debug(`Saving password reset claim tenantId=${claim.tenantId} userId=${claim.userId}`);
+      const token = randomBytes(OTP_TOKEN_BYTES).toString("hex");
+      await this.redis.set(this.resetKey(token), claim, OTP_TOKEN_TTL_SECONDS);
+      return token;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `OtpService.savePasswordReset tenantId=${claim.tenantId} userId=${claim.userId}`,
+        "Could not start the password reset",
+      );
+    }
   }
 
   async takePasswordReset(token: string): Promise<PasswordResetClaim | null> {
-    const claim = await this.redis.get<PasswordResetClaim>(this.resetKey(token));
-    if (!claim) {
-      return null;
+    try {
+      this.logger.debug("Redeeming a password reset token");
+      const claim = await this.redis.get<PasswordResetClaim>(this.resetKey(token));
+      if (!claim) {
+        return null;
+      }
+      await this.redis.del(this.resetKey(token));
+      return claim;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "OtpService.takePasswordReset", "Could not read the password reset request");
     }
-    await this.redis.del(this.resetKey(token));
-    return claim;
   }
 
   private otpKey(key: string): string {
-    return `otp:${key}`;
+    return `${OTP_KEY_PREFIX}${key}`;
   }
 
   private activationKey(token: string): string {
-    return `activate:${token}`;
+    return `${ACTIVATION_KEY_PREFIX}${token}`;
   }
 
   private resetKey(token: string): string {
-    return `reset:${token}`;
+    return `${PASSWORD_RESET_KEY_PREFIX}${token}`;
   }
 }

@@ -1,0 +1,4 @@
+export enum ProjectFundingType {
+  COLLEGE_FUNDING = "COLLEGE_FUNDING",
+  CROWDFUNDING = "CROWDFUNDING",
+}

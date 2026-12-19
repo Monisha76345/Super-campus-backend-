@@ -1,9 +1,10 @@
-import { ExecutionContext, Injectable, UnauthorizedException } from "@nestjs/common";
+import { ExecutionContext, HttpException, HttpStatus, Injectable } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import { AuthGuard } from "@nestjs/passport";
 import { JwtPayload } from "../../common/decorators/current-user.decorator";
 import { IS_PUBLIC_KEY } from "../../common/decorators/public.decorator";
 import { TenantContextService } from "../../tenant/tenant-context.service";
+import { AUTH_MESSAGES } from "../constants/auth.constants";
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard("jwt") {
@@ -30,7 +31,7 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
       throw err;
     }
     if (!user) {
-      throw new UnauthorizedException("Missing or invalid token. Send Authorization: Bearer <token>.");
+      throw new HttpException(AUTH_MESSAGES.MISSING_TOKEN, HttpStatus.UNAUTHORIZED);
     }
     const payload = user as unknown as JwtPayload;
     if (payload.tenantId) {

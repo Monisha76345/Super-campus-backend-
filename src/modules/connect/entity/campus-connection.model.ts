@@ -1,10 +1,5 @@
 import { Column, CreateDateColumn, Entity, PrimaryColumn, UpdateDateColumn } from "typeorm";
-
-export enum ConnectionStatus {
-  PENDING = "PENDING",
-  ACCEPTED = "ACCEPTED",
-  REJECTED = "REJECTED",
-}
+import { ConnectionStatus } from "./enums/connection-status.enum";
 
 @Entity("campus_connection")
 export class CampusConnection {

@@ -1,4 +1,6 @@
 import { Column, Entity, PrimaryColumn } from "typeorm";
+import { ProjectFundingType } from "./enums/project-funding-type.enum";
+import { ProjectPaymentStatus } from "./enums/project-payment-status.enum";
 
 @Entity({ name: "project_contributions" })
 export class ProjectContribution {
@@ -24,7 +26,7 @@ export class ProjectContribution {
   contributorRole: string | null;
 
   @Column({ type: "enum", enum: ["COLLEGE_FUNDING", "CROWDFUNDING"] })
-  fundingType: "COLLEGE_FUNDING" | "CROWDFUNDING";
+  fundingType: ProjectFundingType;
 
   @Column({ type: "decimal", precision: 10, scale: 2 })
   amount: number;
@@ -39,7 +41,7 @@ export class ProjectContribution {
   orderId: string | null;
 
   @Column({ type: "enum", enum: ["PENDING", "VERIFIED", "FAILED"], default: "VERIFIED" })
-  paymentStatus: "PENDING" | "VERIFIED" | "FAILED";
+  paymentStatus: ProjectPaymentStatus;
 
   @Column({ type: "text", nullable: true })
   notes: string | null;

@@ -1,0 +1,54 @@
+---
+description: STRICT — never declare types, constants, or enums inside service or data service files
+globs: "**/service/**/*.ts"
+alwaysApply: true
+---
+
+# No types / constants / enums in services
+
+Service and data service files contain **logic only**. Declaring `type`, `interface`, `enum`, or module-level `const` in a `*.service.ts` or `*-data.service.ts` file is forbidden. Inline return shapes like `Promise<{ isHostelite: boolean; ... }>` count as a declared type: use a response DTO or a type from `types/`.
+
+## Required locations
+
+| Kind | Put it here |
+|---|---|
+| `type` / `interface` | `modules/<module>/types/<module>.types.ts` |
+| `enum` | `modules/<module>/entity/enums/<name>.enum.ts` |
+| Constants / default objects | `modules/<module>/constants/<module>.constants.ts` |
+| Pure transforms of those types | `modules/<module>/helpers/*.helper.ts` |
+
+## Wrong
+
+```ts
+// ❌ outpass.service.ts
+type GateDirection = "EXIT" | "ENTRY";
+const CURFEW_HOUR = 22;
+enum Mode { A = "A" }
+
+@Injectable()
+export class OutpassService { /* ... */ }
+```
+
+## Right
+
+```ts
+// types/outpass.types.ts
+export type GateDirection = "EXIT" | "ENTRY";
+
+// constants/outpass.constants.ts
+export const CURFEW_HOUR = 22;
+
+// outpass.service.ts
+import { CURFEW_HOUR } from "../constants/outpass.constants";
+import type { GateDirection } from "../types/outpass.types";
+```
+
+## Hard rules
+
+- Do **not** export types from a service for other modules to import. Export from `types/` instead.
+- Do **not** leave file-local `type` aliases at the top of a service "just for this file".
+- Props-like input shapes for private methods still belong in `types/`.
+- Specs may keep local fixtures; production `service/*.ts` may not.
+- When touching a service that still has inline types/constants/enums, **move them in the same change** before adding logic.
+
+This rule overrides any looser wording elsewhere.

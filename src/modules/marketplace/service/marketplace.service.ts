@@ -1,27 +1,33 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
-import { ROLES } from "src/core/common/constants/roles";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { redactSecrets } from "src/core/common/http/redact-secrets";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
 import { NotificationService } from "src/modules/notification/service/notification.service";
+import {
+  DEFAULT_REJECTION_REASON,
+  DELETE_LISTING_FORBIDDEN_MESSAGE,
+  LIKE_DECREMENT,
+  LIKE_INCREMENT,
+  LISTING_APPROVED_NOTIFICATION_TITLE,
+  LISTING_REJECTED_NOTIFICATION_TITLE,
+  MARK_SOLD_FORBIDDEN_MESSAGE,
+  MARKETPLACE_ITEM_NOT_FOUND_MESSAGE,
+  MARKETPLACE_NOTIFICATION_SCREEN,
+  MODERATION_FORBIDDEN_MESSAGE,
+  REVIEW_QUEUE_FORBIDDEN_MESSAGE,
+} from "../constants/marketplace.constants";
 import { CreateMarketplaceItemReqDto } from "../dto/request/create-marketplace-item.req.dto";
 import { MarketplaceQueryDto } from "../dto/request/marketplace-query.dto";
 import { UpdateItemStatusReqDto } from "../dto/request/update-item-status.req.dto";
 import { MarketplaceItemResDto } from "../dto/response/marketplace-item.res.dto";
 import { MarketplaceLikeResDto } from "../dto/response/marketplace-like.res.dto";
-import { MarketplaceCategory } from "../entity/enums/marketplace-category.enum";
-import { MarketplaceCondition } from "../entity/enums/marketplace-condition.enum";
 import { MarketplaceStatus } from "../entity/enums/marketplace-status.enum";
 import { MarketplaceItem } from "../entity/marketplace-item.model";
-import { MarketplaceItemLike } from "../entity/marketplace-like.model";
+import { isMarketplaceAdmin, resolveSellerName } from "../helpers/marketplace-member.helper";
 import { MarketplaceMapper } from "../mapper/marketplace.mapper";
 import { MarketplaceDataService } from "./marketplace-data.service";
 
@@ -35,135 +41,86 @@ export class MarketplaceService {
     private readonly notifications: NotificationService,
   ) {}
 
-  private checkIsAdmin(user: JwtPayload): boolean {
-    const roles: string[] = Array.isArray(user.roles)
-      ? [...user.roles]
-      : typeof (user as any).role === "string"
-        ? [(user as any).role]
-        : [];
-    if (typeof (user as any).role === "string" && !roles.includes((user as any).role)) {
-      roles.push((user as any).role);
-    }
-    return roles.some((r) => {
-      const lower = String(r).toLowerCase().trim();
-      return (
-        lower === "admin" ||
-        lower === "campus_admin" ||
-        lower === "campus-admin" ||
-        lower === "superadmin" ||
-        lower === "super_admin" ||
-        lower === "warden" ||
-        r === ROLES.CAMPUS_ADMIN ||
-        r === ROLES.SUPER_ADMIN
-      );
-    });
-  }
-
   async createItem(
     user: JwtPayload,
     dto: CreateMarketplaceItemReqDto,
   ): Promise<MarketplaceItemResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const itemId = randomUUID();
-    const isAdmin = this.checkIsAdmin(user);
+    try {
+      this.logger.debug(`User ${user.sub} is creating a marketplace listing body=${JSON.stringify(redactSecrets(dto))}`);
+      const namespace = this.tenantContext.getTenantId();
+      const item = MarketplaceMapper.toEntity(dto, {
+        itemId: randomUUID(),
+        campusId: namespace,
+        sellerId: user.sub,
+        sellerName: resolveSellerName(user),
+        sellerEmail: user.email,
+        isAdmin: isMarketplaceAdmin(user),
+        approvedAt: new Date(),
+      });
 
-    const item = new MarketplaceItem();
-    item.id = itemId;
-    item.campusId = namespace;
-    item.title = dto.title.trim();
-    item.description = dto.description.trim();
-    item.price = Number(dto.price);
-    item.condition = dto.condition || MarketplaceCondition.GOOD;
-    item.category = dto.category || MarketplaceCategory.UNCATEGORIZED;
-    item.images = dto.images && dto.images.length > 0 ? dto.images : [];
-    item.sellerId = user.sub;
-    item.sellerName =
-      (user as any).name ||
-      (user as any).fullName ||
-      user.email?.split("@")[0] ||
-      "Campus Member";
-    item.sellerRole = isAdmin ? "CAMPUS_ADMIN" : "STUDENT";
-    item.listingType = dto.listingType || (isAdmin ? "CAMPUS_STORE" : "BUY_SELL");
-    item.contactPhone = dto.contactPhone?.trim() || null;
-    item.contactEmail = dto.contactEmail?.trim() || user.email || null;
-    item.likeCount = 0;
-    item.createdBy = user.sub;
-    item.updatedBy = user.sub;
-
-    if (isAdmin) {
-      // Admins are auto-approved and immediately visible to everyone
-      item.status = MarketplaceStatus.APPROVED;
-      item.approvedBy = user.sub;
-      item.approvedAt = new Date();
-    } else {
-      // Students require admin approval before becoming visible to everyone
-      item.status = MarketplaceStatus.PENDING_APPROVAL;
-      item.approvedBy = null;
-      item.approvedAt = null;
+      const saved = await this.data.save(namespace, item);
+      return MarketplaceMapper.toResponse(saved, false);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `MarketplaceService.createItem userId=${user.sub}`, "Could not create the listing");
     }
-
-    const saved = await this.data.save(namespace, item);
-    return MarketplaceMapper.toResponse(saved, false);
   }
 
   async findAll(
     user: JwtPayload,
     query: MarketplaceQueryDto,
   ): Promise<MarketplaceItemResDto[]> {
-    const namespace = this.tenantContext.getTenantId();
-    const items = await this.data.findAll(namespace, {
-      status: MarketplaceStatus.APPROVED,
-      category: query.category,
-      condition: query.condition,
-      search: query.search,
-      sellerRole: query.sellerRole,
-      listingType: query.listingType,
-    });
-
-    const itemIds = items.map((i) => i.id);
-    const userLikes = await this.data.getUserLikedItemIds(namespace, user.sub, itemIds);
-
-    return items.map((item) =>
-      MarketplaceMapper.toResponse(item, userLikes.has(item.id)),
-    );
+    try {
+      this.logger.debug(`User ${user.sub} is browsing marketplace listings query=${JSON.stringify(redactSecrets(query))}`);
+      const namespace = this.tenantContext.getTenantId();
+      const items = await this.data.findAll(namespace, {
+        status: MarketplaceStatus.APPROVED,
+        category: query.category,
+        condition: query.condition,
+        search: query.search,
+        sellerRole: query.sellerRole,
+        listingType: query.listingType,
+      });
+      return await this.toResponsesWithLikes(namespace, user.sub, items);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `MarketplaceService.findAll userId=${user.sub}`, "Could not load the listings");
+    }
   }
 
   async findMyItems(user: JwtPayload): Promise<MarketplaceItemResDto[]> {
-    const namespace = this.tenantContext.getTenantId();
-    const items = await this.data.findMyItems(namespace, user.sub);
-
-    const itemIds = items.map((i) => i.id);
-    const userLikes = await this.data.getUserLikedItemIds(namespace, user.sub, itemIds);
-
-    return items.map((item) =>
-      MarketplaceMapper.toResponse(item, userLikes.has(item.id)),
-    );
+    try {
+      this.logger.debug(`User ${user.sub} is listing their own marketplace items`);
+      const namespace = this.tenantContext.getTenantId();
+      const items = await this.data.findMyItems(namespace, user.sub);
+      return await this.toResponsesWithLikes(namespace, user.sub, items);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `MarketplaceService.findMyItems userId=${user.sub}`, "Could not load your listings");
+    }
   }
 
   async findPending(user: JwtPayload): Promise<MarketplaceItemResDto[]> {
-    if (!this.checkIsAdmin(user)) {
-      throw new ForbiddenException("Only campus administrators can access the review queue");
+    try {
+      this.logger.debug(`User ${user.sub} is loading the marketplace review queue`);
+      if (!isMarketplaceAdmin(user)) {
+        throw new HttpException(REVIEW_QUEUE_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
+      }
+      const namespace = this.tenantContext.getTenantId();
+      const items = await this.data.findPending(namespace);
+      return await this.toResponsesWithLikes(namespace, user.sub, items);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `MarketplaceService.findPending userId=${user.sub}`, "Could not load the review queue");
     }
-    const namespace = this.tenantContext.getTenantId();
-    const items = await this.data.findPending(namespace);
-
-    const itemIds = items.map((i) => i.id);
-    const userLikes = await this.data.getUserLikedItemIds(namespace, user.sub, itemIds);
-
-    return items.map((item) =>
-      MarketplaceMapper.toResponse(item, userLikes.has(item.id)),
-    );
   }
 
   async findById(user: JwtPayload, id: string): Promise<MarketplaceItemResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const item = await this.data.findById(namespace, id);
-    if (!item) {
-      throw new NotFoundException("Marketplace item not found");
+    try {
+      this.logger.debug(`User ${user.sub} is loading marketplace item ${id}`);
+      const namespace = this.tenantContext.getTenantId();
+      const item = await this.requireItem(namespace, id);
+      const like = await this.data.findLike(namespace, id, user.sub);
+      return MarketplaceMapper.toResponse(item, !!like);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `MarketplaceService.findById itemId=${id} userId=${user.sub}`, "Could not load the listing");
     }
-
-    const like = await this.data.findLike(namespace, id, user.sub);
-    return MarketplaceMapper.toResponse(item, !!like);
   }
 
   async updateStatus(
@@ -171,104 +128,151 @@ export class MarketplaceService {
     id: string,
     dto: UpdateItemStatusReqDto,
   ): Promise<MarketplaceItemResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const item = await this.data.findById(namespace, id);
-    if (!item) {
-      throw new NotFoundException("Marketplace item not found");
-    }
+    try {
+      this.logger.debug(
+        `User ${user.sub} is updating status of marketplace item ${id} body=${JSON.stringify(redactSecrets(dto))}`,
+      );
+      const namespace = this.tenantContext.getTenantId();
+      const item = await this.requireItem(namespace, id);
 
-    const isAdmin = this.checkIsAdmin(user);
-    const isSeller = item.sellerId === user.sub;
+      const isAdmin = isMarketplaceAdmin(user);
+      const isSeller = item.sellerId === user.sub;
 
-    if (
-      dto.status === MarketplaceStatus.APPROVED ||
-      dto.status === MarketplaceStatus.REJECTED
-    ) {
-      if (!isAdmin) {
-        throw new ForbiddenException("Only administrators can approve or reject listings");
-      }
-      item.status = dto.status;
-      item.approvedBy = user.sub;
-      item.approvedAt = new Date();
-      if (dto.status === MarketplaceStatus.REJECTED) {
-        item.rejectionReason = dto.rejectionReason?.trim() || "Item does not meet marketplace standards";
+      if (
+        dto.status === MarketplaceStatus.APPROVED ||
+        dto.status === MarketplaceStatus.REJECTED
+      ) {
+        if (!isAdmin) {
+          throw new HttpException(MODERATION_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
+        }
+        item.status = dto.status;
+        item.approvedBy = user.sub;
+        item.approvedAt = new Date();
+        if (dto.status === MarketplaceStatus.REJECTED) {
+          item.rejectionReason = dto.rejectionReason?.trim() || DEFAULT_REJECTION_REASON;
+        } else {
+          item.rejectionReason = null;
+        }
+      } else if (dto.status === MarketplaceStatus.SOLD) {
+        if (!isAdmin && !isSeller) {
+          throw new HttpException(MARK_SOLD_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
+        }
+        item.status = MarketplaceStatus.SOLD;
       } else {
-        item.rejectionReason = null;
+        item.status = dto.status;
       }
-    } else if (dto.status === MarketplaceStatus.SOLD) {
-      if (!isAdmin && !isSeller) {
-        throw new ForbiddenException("Only the seller or administrator can mark this item as sold");
+
+      item.updatedBy = user.sub;
+      const saved = await this.data.save(namespace, item);
+
+      if (
+        (saved.status === MarketplaceStatus.APPROVED || saved.status === MarketplaceStatus.REJECTED) &&
+        saved.sellerId !== user.sub
+      ) {
+        const approved = saved.status === MarketplaceStatus.APPROVED;
+        void this.notifications.notify({
+          userIds: [saved.sellerId],
+          category: NotificationCategory.MARKETPLACE,
+          type: approved
+            ? NotificationType.MARKETPLACE_LISTING_APPROVED
+            : NotificationType.MARKETPLACE_LISTING_REJECTED,
+          title: approved ? LISTING_APPROVED_NOTIFICATION_TITLE : LISTING_REJECTED_NOTIFICATION_TITLE,
+          body: approved
+            ? `Your listing "${saved.title}" is now live`
+            : `Your listing "${saved.title}" was rejected`,
+          actorId: user.sub,
+          data: { screen: MARKETPLACE_NOTIFICATION_SCREEN, itemId: saved.id },
+        });
       }
-      item.status = MarketplaceStatus.SOLD;
-    } else {
-      item.status = dto.status;
+
+      const like = await this.data.findLike(namespace, id, user.sub);
+      return MarketplaceMapper.toResponse(saved, !!like);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.updateStatus itemId=${id} userId=${user.sub}`,
+        "Could not update the listing status",
+      );
     }
-
-    item.updatedBy = user.sub;
-    const saved = await this.data.save(namespace, item);
-
-    if (
-      (saved.status === MarketplaceStatus.APPROVED || saved.status === MarketplaceStatus.REJECTED) &&
-      saved.sellerId !== user.sub
-    ) {
-      const approved = saved.status === MarketplaceStatus.APPROVED;
-      void this.notifications.notify({
-        userIds: [saved.sellerId],
-        category: NotificationCategory.MARKETPLACE,
-        type: approved
-          ? NotificationType.MARKETPLACE_LISTING_APPROVED
-          : NotificationType.MARKETPLACE_LISTING_REJECTED,
-        title: approved ? "Listing approved" : "Listing rejected",
-        body: approved
-          ? `Your listing "${saved.title}" is now live`
-          : `Your listing "${saved.title}" was rejected`,
-        actorId: user.sub,
-        data: { screen: "marketplace", itemId: saved.id },
-      });
-    }
-
-    const like = await this.data.findLike(namespace, id, user.sub);
-    return MarketplaceMapper.toResponse(saved, !!like);
   }
 
   async toggleLike(user: JwtPayload, itemId: string): Promise<MarketplaceLikeResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const item = await this.data.findById(namespace, itemId);
-    if (!item) {
-      throw new NotFoundException("Marketplace item not found");
-    }
+    try {
+      this.logger.debug(`User ${user.sub} is toggling like on marketplace item ${itemId}`);
+      const namespace = this.tenantContext.getTenantId();
+      await this.requireItem(namespace, itemId);
 
-    const existingLike = await this.data.findLike(namespace, itemId, user.sub);
+      const existingLike = await this.data.findLike(namespace, itemId, user.sub);
 
-    if (existingLike) {
-      await this.data.deleteLike(namespace, existingLike.id);
-      const updatedCount = await this.data.adjustLikeCount(namespace, itemId, -1);
-      return { isLiked: false, likeCount: updatedCount };
-    } else {
-      const newLike = new MarketplaceItemLike();
-      newLike.id = randomUUID();
-      newLike.campusId = namespace;
-      newLike.itemId = itemId;
-      newLike.userId = user.sub;
+      if (existingLike) {
+        await this.data.deleteLike(namespace, existingLike.id);
+        const updatedCount = await this.data.adjustLikeCount(namespace, itemId, LIKE_DECREMENT);
+        return MarketplaceMapper.toLikeResponse(false, updatedCount);
+      }
+
+      const newLike = MarketplaceMapper.toLikeEntity({
+        likeId: randomUUID(),
+        campusId: namespace,
+        itemId,
+        userId: user.sub,
+      });
       await this.data.saveLike(namespace, newLike);
-      const updatedCount = await this.data.adjustLikeCount(namespace, itemId, 1);
-      return { isLiked: true, likeCount: updatedCount };
+      const updatedCount = await this.data.adjustLikeCount(namespace, itemId, LIKE_INCREMENT);
+      return MarketplaceMapper.toLikeResponse(true, updatedCount);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `MarketplaceService.toggleLike itemId=${itemId} userId=${user.sub}`, "Could not update your like");
     }
   }
 
   async deleteItem(user: JwtPayload, id: string): Promise<void> {
-    const namespace = this.tenantContext.getTenantId();
-    const item = await this.data.findById(namespace, id);
-    if (!item) {
-      throw new NotFoundException("Marketplace item not found");
-    }
+    try {
+      this.logger.debug(`User ${user.sub} is deleting marketplace item ${id}`);
+      const namespace = this.tenantContext.getTenantId();
+      const item = await this.requireItem(namespace, id);
 
-    const isAdmin = this.checkIsAdmin(user);
-    const isSeller = item.sellerId === user.sub;
-    if (!isAdmin && !isSeller) {
-      throw new ForbiddenException("You do not have permission to delete this listing");
-    }
+      const isAdmin = isMarketplaceAdmin(user);
+      const isSeller = item.sellerId === user.sub;
+      if (!isAdmin && !isSeller) {
+        throw new HttpException(DELETE_LISTING_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
+      }
 
-    await this.data.softDelete(namespace, id, user.sub);
+      await this.data.softDelete(namespace, id, user.sub);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `MarketplaceService.deleteItem itemId=${id} userId=${user.sub}`, "Could not delete the listing");
+    }
+  }
+
+  private async requireItem(namespace: string, id: string): Promise<MarketplaceItem> {
+    try {
+      this.logger.debug(`Requiring marketplace item ${id} namespace=${namespace}`);
+      const item = await this.data.findById(namespace, id);
+      if (!item) {
+        throw new HttpException(MARKETPLACE_ITEM_NOT_FOUND_MESSAGE, HttpStatus.NOT_FOUND);
+      }
+      return item;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `MarketplaceService.requireItem itemId=${id}`, "Could not load the listing");
+    }
+  }
+
+  private async toResponsesWithLikes(
+    namespace: string,
+    userId: string,
+    items: MarketplaceItem[],
+  ): Promise<MarketplaceItemResDto[]> {
+    try {
+      this.logger.debug(`Mapping ${items.length} marketplace items with likes for user ${userId} namespace=${namespace}`);
+      const itemIds = items.map((item) => item.id);
+      const userLikes = await this.data.getUserLikedItemIds(namespace, userId, itemIds);
+      return items.map((item) => MarketplaceMapper.toResponse(item, userLikes.has(item.id)));
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.toResponsesWithLikes userId=${userId}`,
+        "Could not load the listings",
+      );
+    }
   }
 }

@@ -1,0 +1,74 @@
+---
+description: Folder layout and file naming inside each backend business module
+globs: src/**/*.ts
+alwaysApply: false
+---
+
+# Module folder structure
+
+## `src/` layout
+
+```
+src/
+  modules/<module>/   # business modules (user, campus, community, food, outpass, sports, marketplace, project, chat, connect, notification, ...)
+  core/<platform>/    # auth, tenant, database, audit, redis, storage, mail, common, models
+  common/             # document uploader, S3 client
+  config/             # typed config (database, jwt, redis, storage, changepay)
+  app.module.ts, main.ts
+scripts/migrations/   # numbered SQL migrations
+```
+
+- A new feature with its own tables or endpoints goes in `src/modules/<module>/`. A wrapper around an external system (cache, object store, SMTP, push, payments) goes in `src/core/` or in the module that owns it as a `*-client.service.ts`.
+- Ask the user before adding any other top-level folder under `src/`.
+
+## Inside a business module
+
+```
+src/modules/<module>/
+  controller/<module>.controller.ts
+  service/<module>.service.ts
+  service/<module>-data.service.ts
+  repository/<module>.repository.ts
+  entity/<name>.model.ts
+  entity/enums/<name>.enum.ts
+  dto/request/<name>.req.dto.ts
+  dto/response/<name>.res.dto.ts
+  mapper/<module>.mapper.ts
+  types/<module>.types.ts          # when the module has types
+  constants/<module>.constants.ts  # when the module has constants
+  helpers/*.helper.ts              # pure utils, parsers, builders
+  tests/                           # specs mirror source paths (never colocate)
+  <module>.module.ts
+```
+
+- Specs live under `tests/` mirroring source paths (`tests/service/outpass.service.spec.ts`). Never colocate `*.spec.ts` next to production code.
+- DTOs always go under `dto/request/` or `dto/response/`, never flat in `dto/`.
+- Do not add other folders inside a module. If something does not fit, it is a helper.
+- Shared cross-cutting code goes in `src/core/common/` (`dto/`, `decorators/`, `constants/`, `http/`).
+
+## Naming
+
+| Artifact | File | Class / export |
+|---|---|---|
+| Entity | `outpass.model.ts` | `OutpassRequest` |
+| Repository | `outpass.repository.ts` | `OutpassRepository` |
+| DataService | `outpass-data.service.ts` | `OutpassDataService` |
+| Service | `outpass.service.ts` | `OutpassService` |
+| Controller | `outpass.controller.ts` | `OutpassController` |
+| Request DTO | `create-outpass.req.dto.ts` | `CreateOutpassReqDto` |
+| Response DTO | `outpass.res.dto.ts` | `OutpassResDto` |
+| Mapper | `outpass.mapper.ts` | `OutpassMapper` |
+| Enum | `entity/enums/outpass-status.enum.ts` | `OutpassStatus` |
+
+### Functions and methods
+
+Names say what the function does, camelCase, verb first:
+
+- CRUD: `list`, `getById`, `create`, `update`, `remove`
+- Repository / DataService queries: `findAll`, `findById`, `findByStudentId`, `findActiveByCampus`
+- Helpers that throw: `requireById`, `assertSlotAvailable`
+- Booleans: `isActive`, `hasRole`, `canCancel`
+- No generic or vague names (`doIt`, `handle`, `process`, `data`, `temp`, `helper`, `getData2`) and no abbreviations beyond `id`, `dto`, `jwt`, `url`, `otp`, `qr`.
+- Routes are kebab-case nouns: `@Controller('outpass')`, `@Get('gate-scan')`.
+
+Keep existing class and function names when moving files; only paths change. Update every import in the same change.

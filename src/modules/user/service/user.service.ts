@@ -1,61 +1,77 @@
-import { randomUUID } from "crypto";
-import {
-  BadRequestException,
-  ConflictException,
-  HttpException,
-  Injectable,
-  Logger,
-  NotFoundException,
-  ServiceUnavailableException,
-  UnauthorizedException,
-} from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { hashPassword, verifyPassword } from "src/core/auth/utils/password.util";
 import { PaginationMetaDto } from "src/core/common/dto/pagination-meta.dto";
+import { redactSecrets } from "src/core/common/http/redact-secrets";
+import { rethrowServiceError } from "src/core/common/http/service-error";
 import { MailService } from "src/core/mail/mail.service";
 import { OtpService } from "src/core/redis/otp.service";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
+import { getAuditContext } from "src/core/audit/audit-context";
+import {
+  DEFAULT_IMPORT_FILE_NAME,
+  DIRECTORY_EXCEL_TEMPLATE_FILENAME,
+  DIRECTORY_FILE_EXTENSIONS,
+  EXCEL_FILE_EXTENSIONS,
+  IMPORT_ERROR_DETAILS_LIMIT,
+} from "../constants/directory-import.constants";
+import {
+  ACCOUNT_DELETION_GRACE_DAYS,
+  ACCOUNT_DELETION_OTHER_REASON,
+  ACCOUNT_DELETION_REASONS,
+  ACTIVATION_OTP_PREFIX,
+  ALL_TENANTS_ID,
+  ALUMNI_OTP_PREFIX,
+  DEFAULT_DISPLAY_NAME,
+  DEFAULT_PAGE,
+  DEFAULT_PAGE_LIMIT,
+  DELETION_REASON_DETAIL_MAX_LENGTH,
+  FALLBACK_TENANT_ID,
+  GLOBAL_NAMESPACE,
+  MIN_COLLEGE_PASSWORD_LENGTH,
+  MS_PER_DAY,
+  PASSWORD_RESET_OTP_PREFIX,
+  PRODUCTION_ENV,
+  THEME_OPTIONS,
+  USER_MESSAGES,
+} from "../constants/user.constants";
 import { CampusDirectory } from "../entity/campus-directory.model";
-import { GlobalLogin } from "../entity/global-login.model";
 import { AccountStatus } from "../entity/enums/account-status.enum";
 import { DirectoryRole } from "../entity/enums/directory-role.enum";
 import { DirectoryStatus } from "../entity/enums/directory-status.enum";
 import { ImportBatchStatus } from "../entity/enums/import-batch-status.enum";
-import { ImportBatch } from "../entity/import-batch.model";
 import { UserAccount } from "../entity/user.model";
 import { ActivationTokenResDto } from "../dto/response/activation-token.res.dto";
 import { DirectoryResDto } from "../dto/response/directory.res.dto";
 import { ImportBatchResDto, ImportRowErrorResDto } from "../dto/response/import-batch.res.dto";
 import { OtpSentResDto } from "../dto/response/otp-sent.res.dto";
 import { PendingAlumniPageResDto } from "../dto/response/pending-alumni.res.dto";
-import { SessionAccount } from "../dto/response/session-account";
+import { ThemeResDto } from "../dto/response/theme.res.dto";
+import { DeleteAccountReqDto } from "../dto/request/delete-account.req.dto";
+import { DeleteAccountResDto } from "../dto/response/delete-account.res.dto";
+import { collegeEmailDomain, isCollegeEmail } from "../helpers/college-email.helper";
+import { parseDirectoryCsv } from "../helpers/directory-csv.helper";
+import { buildDirectoryExcelTemplate, directoryExcelMimeType, parseDirectoryExcel } from "../helpers/directory-excel.helper";
+import { hasFileExtension, isDirectoryUnchanged } from "../helpers/directory-row.helper";
+import { normalizeMobile, toE164Mobile } from "../helpers/mobile.helper";
+import { joinFullName } from "../helpers/profile.helper";
 import { UserMapper } from "../mapper/user.mapper";
 import { UserRepository } from "../repository/user.repository";
-import { collegeEmailDomain, isCollegeEmail, normalizeMobile } from "./college-email";
-import { DirectoryCsvRow, parseDirectoryCsv } from "./directory-csv";
-import { parseDirectoryExcel } from "./directory-excel";
-import { getAuditContext } from "src/core/audit/audit-context";
-import {
-  ACCOUNT_DELETION_REASONS,
+import type { DirectoryCsvRow } from "../types/directory-import.types";
+import type {
   AccountDeletionReason,
-  DeleteAccountReqDto,
-} from "../dto/request/delete-account.req.dto";
-import { DeleteAccountResDto } from "../dto/response/delete-account.res.dto";
+  DirectoryTemplateFile,
+  FoodCustomerContact,
+  ImportRowOutcome,
+  ImportRowResult,
+  LocatedDirectory,
+  LoginLookup,
+  PasswordResetToken,
+  SessionAccount,
+  StudentOutpassInfo,
+  TenantNamespacesConfig,
+} from "../types/user.types";
 import { UserDataService } from "./user-data.service";
-
-export const GLOBAL_NAMESPACE = "global";
-export const ACCOUNT_DELETION_GRACE_DAYS = 30;
-
-export type LoginLookup =
-  | { kind: "ok"; account: SessionAccount }
-  | { kind: "missing" }
-  | { kind: "invalid" }
-  | { kind: "pending" }
-  | { kind: "awaiting-approval" }
-  | { kind: "needs-mobile" }
-  | { kind: "needs-otp" }
-  | { kind: "use-usn" }
-  | { kind: "disabled" };
 
 @Injectable()
 export class UserService {
@@ -69,352 +85,456 @@ export class UserService {
     private readonly tenantContext: TenantContextService,
   ) {}
 
-  async importDirectory(actorId: string, fileName: string, contents: Buffer): Promise<ImportBatchResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const domain = collegeEmailDomain(this.config, namespace);
-    const lowerName = (fileName || "").toLowerCase();
-    const parsed = lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls")
-      ? await parseDirectoryExcel(contents, domain)
-      : parseDirectoryCsv(contents.toString("utf8"), domain);
-    const batch = new ImportBatch();
-    batch.id = randomUUID();
-    batch.fileName = fileName || "directory.xlsx";
-    batch.uploadedBy = actorId;
-    batch.createdBy = actorId;
-    batch.status = ImportBatchStatus.PROCESSING;
-    batch.totalRows = parsed.rows.length + parsed.errors.length;
-    batch.createdCount = 0;
-    batch.updatedCount = 0;
-    batch.skippedCount = 0;
-    batch.errorCount = parsed.errors.length;
-    batch.errorDetails = null;
-    await this.data.saveBatch(namespace, batch);
+  async buildImportTemplate(): Promise<DirectoryTemplateFile> {
+    try {
+      this.logger.debug("Building the directory import Excel template");
+      const buffer = await buildDirectoryExcelTemplate();
+      return { buffer, fileName: DIRECTORY_EXCEL_TEMPLATE_FILENAME, mimeType: directoryExcelMimeType() };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.buildImportTemplate", "Could not build the directory template");
+    }
+  }
 
-    const errors: ImportRowErrorResDto[] = [...parsed.errors];
-    const seenUsn = new Set<string>();
-    const seenEmail = new Set<string>();
-    let created = 0;
-    let updated = 0;
-    let skipped = 0;
-
-    for (const row of parsed.rows) {
-      if (seenUsn.has(row.usn) || seenEmail.has(row.collegeEmail)) {
-        errors.push({ row: row.rowNumber, message: "Duplicate USN or college email in the file" });
-        continue;
+  async importDirectory(
+    actorId: string,
+    fileName: string | undefined,
+    contents: Buffer | undefined,
+  ): Promise<ImportBatchResDto> {
+    try {
+      this.logger.debug(
+        `User ${actorId} is importing directory file "${fileName ?? ""}" (${contents?.length ?? 0} bytes)`,
+      );
+      if (!contents?.length) {
+        throw new HttpException("A directory file is required", HttpStatus.BAD_REQUEST);
       }
-      seenUsn.add(row.usn);
-      seenEmail.add(row.collegeEmail);
-      try {
-        const outcome = await this.applyRow(namespace, actorId, row);
-        if (outcome === "created") {
-          created += 1;
-        } else if (outcome === "updated") {
-          updated += 1;
-        } else {
-          skipped += 1;
-        }
-      } catch (error) {
-        if (error instanceof HttpException) {
-          errors.push({ row: row.rowNumber, message: error.message });
+      const lowerName = (fileName || "").toLowerCase();
+      if (lowerName && !hasFileExtension(lowerName, DIRECTORY_FILE_EXTENSIONS)) {
+        throw new HttpException("Upload the Excel template (.xlsx) or a CSV file", HttpStatus.BAD_REQUEST);
+      }
+      const namespace = this.tenantContext.getTenantId();
+      const domain = collegeEmailDomain(this.config, namespace);
+      const parsed = hasFileExtension(lowerName, EXCEL_FILE_EXTENSIONS)
+        ? await parseDirectoryExcel(contents, domain)
+        : parseDirectoryCsv(contents.toString("utf8"), domain);
+      const batch = UserMapper.toNewImportBatch(
+        actorId,
+        fileName || DEFAULT_IMPORT_FILE_NAME,
+        parsed.rows.length + parsed.errors.length,
+        parsed.errors.length,
+      );
+      await this.data.saveBatch(namespace, batch);
+
+      const errors: ImportRowErrorResDto[] = [...parsed.errors];
+      const seenUsn = new Set<string>();
+      const seenEmail = new Set<string>();
+      let created = 0;
+      let updated = 0;
+      let skipped = 0;
+
+      // Each row runs in its own transaction so one bad row does not roll back the rest of the file.
+      for (const row of parsed.rows) {
+        if (seenUsn.has(row.usn) || seenEmail.has(row.collegeEmail)) {
+          errors.push({ row: row.rowNumber, message: "Duplicate USN or college email in the file" });
           continue;
         }
-        this.logger.error(`Import row ${row.rowNumber} failed for ${namespace}`, error instanceof Error ? error.stack : undefined);
-        errors.push({ row: row.rowNumber, message: "This row could not be saved" });
+        seenUsn.add(row.usn);
+        seenEmail.add(row.collegeEmail);
+        try {
+          const outcome = await this.applyRow(namespace, actorId, row);
+          if (outcome === "created") {
+            created += 1;
+          } else if (outcome === "updated") {
+            updated += 1;
+          } else {
+            skipped += 1;
+          }
+        } catch (error) {
+          if (error instanceof HttpException && error.getStatus() !== HttpStatus.INTERNAL_SERVER_ERROR) {
+            errors.push({ row: row.rowNumber, message: error.message });
+            continue;
+          }
+          this.logger.error(`Import row ${row.rowNumber} failed for ${namespace}`, error instanceof Error ? error.stack : undefined);
+          errors.push({ row: row.rowNumber, message: USER_MESSAGES.IMPORT_ROW_FAILED });
+        }
       }
-    }
 
-    batch.createdCount = created;
-    batch.updatedCount = updated;
-    batch.skippedCount = skipped;
-    batch.errorCount = errors.length;
-    batch.errorDetails = JSON.stringify(errors.slice(0, 100));
-    batch.status = ImportBatchStatus.DONE;
-    batch.updatedBy = actorId;
-    await this.data.saveBatch(namespace, batch);
-    this.logger.log(
-      `Directory import ${batch.id} on ${namespace}: created=${created} updated=${updated} skipped=${skipped} errors=${errors.length}`,
-    );
-    return UserMapper.toImportBatch(batch, errors.slice(0, 100));
+      const reportedErrors = errors.slice(0, IMPORT_ERROR_DETAILS_LIMIT);
+      batch.createdCount = created;
+      batch.updatedCount = updated;
+      batch.skippedCount = skipped;
+      batch.errorCount = errors.length;
+      batch.errorDetails = JSON.stringify(reportedErrors);
+      batch.status = ImportBatchStatus.DONE;
+      batch.updatedBy = actorId;
+      await this.data.saveBatch(namespace, batch);
+      this.logger.log(
+        `Directory import ${batch.id} on ${namespace}: created=${created} updated=${updated} skipped=${skipped} errors=${errors.length}`,
+      );
+      return UserMapper.toImportBatch(batch, reportedErrors);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.importDirectory actorId=${actorId}`, "Could not import the directory");
+    }
   }
 
   async setHostelite(actorId: string, usn: string, isHostelite: boolean): Promise<DirectoryResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const directory = await this.requireDirectory(namespace, usn);
-    if (directory.role !== DirectoryRole.STUDENT) {
-      throw new BadRequestException("Hostelite applies only to students");
+    try {
+      this.logger.debug(`User ${actorId} is setting hostelite=${isHostelite} for USN ${usn}`);
+      const namespace = this.tenantContext.getTenantId();
+      const directory = await this.requireDirectory(namespace, usn);
+      if (directory.role !== DirectoryRole.STUDENT) {
+        throw new HttpException("Hostelite applies only to students", HttpStatus.BAD_REQUEST);
+      }
+      if (directory.status === DirectoryStatus.DISABLED) {
+        throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.BAD_REQUEST);
+      }
+      directory.isHostelite = isHostelite;
+      directory.updatedBy = actorId;
+      const saved = await this.data.saveDirectory(namespace, directory);
+      return UserMapper.toDirectory(saved);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.setHostelite actorId=${actorId} usn=${usn}`, "Could not update the hostelite status");
     }
-    if (directory.status === DirectoryStatus.DISABLED) {
-      throw new BadRequestException("This account is disabled");
-    }
-    directory.isHostelite = isHostelite;
-    directory.updatedBy = actorId;
-    const saved = await this.data.saveDirectory(namespace, directory);
-    return UserMapper.toDirectory(saved);
   }
 
   async getDirectoryByUsn(usn: string): Promise<DirectoryResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const directory = await this.requireDirectory(namespace, usn);
-    return UserMapper.toDirectory(directory);
+    try {
+      this.logger.debug(`Loading directory record for USN ${usn}`);
+      const namespace = this.tenantContext.getTenantId();
+      const directory = await this.requireDirectory(namespace, usn);
+      return UserMapper.toDirectory(directory);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.getDirectoryByUsn usn=${usn}`, "Could not load the directory record");
+    }
   }
 
   async setParentPhone(actorId: string, usn: string, parentPhoneRaw: string): Promise<DirectoryResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const directory = await this.requireDirectory(namespace, usn);
-    if (directory.role !== DirectoryRole.STUDENT) {
-      throw new BadRequestException("Parent phone applies only to students");
+    try {
+      this.logger.debug(`User ${actorId} is updating the parent phone for USN ${usn}`);
+      const namespace = this.tenantContext.getTenantId();
+      const directory = await this.requireDirectory(namespace, usn);
+      if (directory.role !== DirectoryRole.STUDENT) {
+        throw new HttpException("Parent phone applies only to students", HttpStatus.BAD_REQUEST);
+      }
+      if (directory.status === DirectoryStatus.DISABLED) {
+        throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.BAD_REQUEST);
+      }
+      const normalized = normalizeMobile(parentPhoneRaw);
+      if (!normalized) {
+        throw new HttpException("Enter a valid parent phone number", HttpStatus.BAD_REQUEST);
+      }
+      directory.parentPhone = normalized;
+      directory.updatedBy = actorId;
+      const saved = await this.data.saveDirectory(namespace, directory);
+      this.logger.log(`Updated parent phone for ${saved.usn} on ${namespace}`);
+      return UserMapper.toDirectory(saved);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.setParentPhone actorId=${actorId} usn=${usn}`, "Could not update the parent phone");
     }
-    if (directory.status === DirectoryStatus.DISABLED) {
-      throw new BadRequestException("This account is disabled");
-    }
-    const normalized = normalizeMobile(parentPhoneRaw);
-    if (!normalized) {
-      throw new BadRequestException("Enter a valid parent phone number");
-    }
-    directory.parentPhone = normalized;
-    directory.updatedBy = actorId;
-    const saved = await this.data.saveDirectory(namespace, directory);
-    this.logger.log(`Updated parent phone for ${saved.usn} on ${namespace}`);
-    return UserMapper.toDirectory(saved);
   }
 
   async convertToAlumni(actorId: string, usn: string): Promise<DirectoryResDto> {
-    const namespace = this.tenantContext.getTenantId();
-    const directory = await this.requireDirectory(namespace, usn);
-    if (directory.role !== DirectoryRole.STUDENT) {
-      throw new BadRequestException("Only a student record can be converted to alumni");
+    try {
+      this.logger.debug(`User ${actorId} is converting USN ${usn} to alumni`);
+      const namespace = this.tenantContext.getTenantId();
+      const directory = await this.requireDirectory(namespace, usn);
+      if (directory.role !== DirectoryRole.STUDENT) {
+        throw new HttpException("Only a student record can be converted to alumni", HttpStatus.BAD_REQUEST);
+      }
+      directory.role = DirectoryRole.ALUMNI;
+      directory.isHostelite = false;
+      directory.status = DirectoryStatus.PENDING;
+      directory.mobile = null;
+      directory.parentPhone = null;
+      directory.updatedBy = actorId;
+      const saved = await this.data.saveDirectory(namespace, directory);
+      await this.disableCollegeLogin(namespace, saved, actorId);
+      this.logger.log(`Converted ${saved.usn} to alumni on ${namespace}`);
+      return UserMapper.toDirectory(saved);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.convertToAlumni actorId=${actorId} usn=${usn}`, "Could not convert the student to alumni");
     }
-    directory.role = DirectoryRole.ALUMNI;
-    directory.isHostelite = false;
-    directory.status = DirectoryStatus.PENDING;
-    directory.mobile = null;
-    directory.parentPhone = null;
-    directory.updatedBy = actorId;
-    const saved = await this.data.saveDirectory(namespace, directory);
-    await this.disableCollegeLogin(namespace, saved, actorId);
-    this.logger.log(`Converted ${saved.usn} to alumni on ${namespace}`);
-    return UserMapper.toDirectory(saved);
+  }
+
+  private fallbackTenantId(): string {
+    return process.env.DEFAULT_TENANT_ID || FALLBACK_TENANT_ID;
   }
 
   private resolveNamespace(): string {
     try {
       const ns = this.tenantContext.getTenantId();
-      if (!ns || ns === "all") {
-        return process.env.DEFAULT_TENANT_ID || "nmit";
+      if (!ns || ns === ALL_TENANTS_ID) {
+        return this.fallbackTenantId();
       }
       return ns;
-    } catch {
-      return process.env.DEFAULT_TENANT_ID || "nmit";
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "unknown error";
+      this.logger.debug(`No campus on the request; using the default campus: ${message}`);
+      return this.fallbackTenantId();
     }
   }
 
-  async listPendingAlumni(page = 1, limit = 20): Promise<PendingAlumniPageResDto> {
-    const namespace = this.resolveNamespace();
-    const [rows, total] = await this.data.findPendingAlumni(namespace, page, limit);
-    return {
-      data: rows.map((row) => UserMapper.toDirectory(row)),
-      meta: PaginationMetaDto.from(total, page, limit, rows.length),
-    };
+  async listPendingAlumni(page = DEFAULT_PAGE, limit = DEFAULT_PAGE_LIMIT): Promise<PendingAlumniPageResDto> {
+    try {
+      this.logger.debug(`Listing pending alumni page=${page} limit=${limit}`);
+      const namespace = this.resolveNamespace();
+      const [rows, total] = await this.data.findPendingAlumni(namespace, page, limit);
+      return {
+        data: rows.map((row) => UserMapper.toDirectory(row)),
+        meta: PaginationMetaDto.from(total, page, limit, rows.length),
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.listPendingAlumni page=${page} limit=${limit}`, "Could not load pending alumni");
+    }
   }
 
   async claimAlumni(tenantId: string, usn: string, mobile: string): Promise<DirectoryResDto> {
-    const targetTenant = !tenantId || tenantId === "all" ? (process.env.DEFAULT_TENANT_ID || "nmit") : tenantId;
-    const directory = await this.requireDirectory(targetTenant, usn);
-    if (directory.role !== DirectoryRole.ALUMNI) {
-      throw new BadRequestException("This USN is not an alumni record. Contact the campus admin");
+    try {
+      this.logger.debug(`Alumni ${usn} is claiming access on ${tenantId}`);
+      const targetTenant = !tenantId || tenantId === ALL_TENANTS_ID ? this.fallbackTenantId() : tenantId;
+      const directory = await this.requireDirectory(targetTenant, usn);
+      if (directory.role !== DirectoryRole.ALUMNI) {
+        throw new HttpException(USER_MESSAGES.NOT_ALUMNI_CONTACT_ADMIN, HttpStatus.BAD_REQUEST);
+      }
+      if (directory.status === DirectoryStatus.DISABLED) {
+        throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.BAD_REQUEST);
+      }
+      const normalized = normalizeMobile(mobile);
+      if (!normalized) {
+        throw new HttpException(USER_MESSAGES.INVALID_MOBILE, HttpStatus.BAD_REQUEST);
+      }
+      if (directory.status === DirectoryStatus.ACTIVE && directory.mobile === normalized) {
+        throw new HttpException("This alumni account is already approved. Sign in with your USN", HttpStatus.BAD_REQUEST);
+      }
+      directory.mobile = normalized;
+      directory.status = DirectoryStatus.PENDING;
+      directory.updatedBy = directory.usn;
+      const saved = await this.data.saveDirectory(targetTenant, directory);
+      this.logger.log(`Alumni claim saved for ${saved.usn} on ${targetTenant}`);
+      return UserMapper.toDirectory(saved);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.claimAlumni tenantId=${tenantId} usn=${usn}`, "Could not submit the alumni claim");
     }
-    if (directory.status === DirectoryStatus.DISABLED) {
-      throw new BadRequestException("This account is disabled");
-    }
-    const normalized = normalizeMobile(mobile);
-    if (!normalized) {
-      throw new BadRequestException("Enter a valid mobile number");
-    }
-    if (directory.status === DirectoryStatus.ACTIVE && directory.mobile === normalized) {
-      throw new BadRequestException("This alumni account is already approved. Sign in with your USN");
-    }
-    directory.mobile = normalized;
-    directory.status = DirectoryStatus.PENDING;
-    directory.updatedBy = directory.usn;
-    const saved = await this.data.saveDirectory(targetTenant, directory);
-    this.logger.log(`Alumni claim saved for ${saved.usn} on ${targetTenant}`);
-    return UserMapper.toDirectory(saved);
   }
 
   async approveAlumni(actorId: string, usn: string): Promise<DirectoryResDto> {
-    const namespace = this.resolveNamespace();
-    const directory = await this.requireDirectory(namespace, usn);
-    if (directory.role !== DirectoryRole.ALUMNI) {
-      throw new BadRequestException("This USN is not an alumni record");
+    try {
+      this.logger.debug(`User ${actorId} is approving alumni ${usn}`);
+      const namespace = this.resolveNamespace();
+      const directory = await this.requireDirectory(namespace, usn);
+      if (directory.role !== DirectoryRole.ALUMNI) {
+        throw new HttpException(USER_MESSAGES.NOT_ALUMNI, HttpStatus.BAD_REQUEST);
+      }
+      if (!directory.mobile) {
+        throw new HttpException("This alumni record has no mobile number yet", HttpStatus.BAD_REQUEST);
+      }
+      directory.status = DirectoryStatus.ACTIVE;
+      directory.updatedBy = actorId;
+      const saved = await this.data.saveDirectory(namespace, directory);
+      await this.upsertGlobalLogin(namespace, saved.id, saved.usn);
+      this.logger.log(`Approved alumni ${saved.usn} on ${namespace}`);
+      return UserMapper.toDirectory(saved);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.approveAlumni actorId=${actorId} usn=${usn}`, "Could not approve the alumni");
     }
-    if (!directory.mobile) {
-      throw new BadRequestException("This alumni record has no mobile number yet");
-    }
-    directory.status = DirectoryStatus.ACTIVE;
-    directory.updatedBy = actorId;
-    const saved = await this.data.saveDirectory(namespace, directory);
-    await this.upsertGlobalLogin(namespace, saved.id, saved.usn);
-    this.logger.log(`Approved alumni ${saved.usn} on ${namespace}`);
-    return UserMapper.toDirectory(saved);
   }
 
   async rejectAlumni(actorId: string, usn: string): Promise<DirectoryResDto> {
-    const namespace = this.resolveNamespace();
-    const directory = await this.requireDirectory(namespace, usn);
-    if (directory.role !== DirectoryRole.ALUMNI) {
-      throw new BadRequestException("This USN is not an alumni record");
+    try {
+      this.logger.debug(`User ${actorId} is rejecting alumni ${usn}`);
+      const namespace = this.resolveNamespace();
+      const directory = await this.requireDirectory(namespace, usn);
+      if (directory.role !== DirectoryRole.ALUMNI) {
+        throw new HttpException(USER_MESSAGES.NOT_ALUMNI, HttpStatus.BAD_REQUEST);
+      }
+      directory.mobile = null;
+      directory.status = DirectoryStatus.PENDING;
+      directory.updatedBy = actorId;
+      const saved = await this.data.saveDirectory(namespace, directory);
+      await this.removeGlobalLogin(namespace, saved.id);
+      return UserMapper.toDirectory(saved);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.rejectAlumni actorId=${actorId} usn=${usn}`, "Could not reject the alumni claim");
     }
-    directory.mobile = null;
-    directory.status = DirectoryStatus.PENDING;
-    directory.updatedBy = actorId;
-    const saved = await this.data.saveDirectory(namespace, directory);
-    await this.removeGlobalLogin(namespace, saved.id);
-    return UserMapper.toDirectory(saved);
   }
 
   async requestActivation(email: string): Promise<OtpSentResDto> {
-    const loginId = email.trim().toLowerCase();
-    const located = await this.locate(loginId);
-    if (!located) {
-      throw new NotFoundException("This college email is not on the campus list");
+    try {
+      this.logger.debug(`Activation code requested for ${email}`);
+      const loginId = email.trim().toLowerCase();
+      const located = await this.locate(loginId);
+      if (!located) {
+        throw new HttpException("This college email is not on the campus list", HttpStatus.NOT_FOUND);
+      }
+      const { directory } = located;
+      if (directory.status === DirectoryStatus.DISABLED) {
+        throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.BAD_REQUEST);
+      }
+      if (directory.role === DirectoryRole.ALUMNI && directory.status === DirectoryStatus.GRADUATED) {
+        throw new HttpException("Verify alumni access with your USN and personal email", HttpStatus.BAD_REQUEST);
+      }
+      if (directory.userId && directory.status === DirectoryStatus.ACTIVE) {
+        throw new HttpException(USER_MESSAGES.ALREADY_ACTIVE, HttpStatus.BAD_REQUEST);
+      }
+      if (directory.status !== DirectoryStatus.PENDING) {
+        throw new HttpException("This account cannot be activated", HttpStatus.BAD_REQUEST);
+      }
+      const code = await this.otp.issue(`${ACTIVATION_OTP_PREFIX}:${loginId}`);
+      const targetEmail = directory.collegeEmail || directory.personalEmail || loginId;
+      const debugOtp = await this.deliver(targetEmail, code);
+      return { destination: targetEmail, debugOtp };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.requestActivation", "Could not send the activation code");
     }
-    const { directory } = located;
-    if (directory.status === DirectoryStatus.DISABLED) {
-      throw new BadRequestException("This account is disabled");
-    }
-    if (directory.role === DirectoryRole.ALUMNI && directory.status === DirectoryStatus.GRADUATED) {
-      throw new BadRequestException("Verify alumni access with your USN and personal email");
-    }
-    if (directory.userId && directory.status === DirectoryStatus.ACTIVE) {
-      throw new BadRequestException("This account is already active. Sign in with your password");
-    }
-    if (directory.status !== DirectoryStatus.PENDING) {
-      throw new BadRequestException("This account cannot be activated");
-    }
-    const code = await this.otp.issue(`activate:${loginId}`);
-    const targetEmail = directory.collegeEmail || directory.personalEmail || loginId;
-    const debugOtp = await this.deliver(targetEmail, code);
-    return { destination: targetEmail, debugOtp };
   }
 
   async verifyActivation(email: string, otp: string): Promise<ActivationTokenResDto> {
-    const loginId = email.trim().toLowerCase();
-    const located = await this.locate(loginId);
-    if (!located || located.directory.status !== DirectoryStatus.PENDING) {
-      throw new UnauthorizedException("Invalid or expired code");
+    try {
+      this.logger.debug(`Verifying activation code for ${email}`);
+      const loginId = email.trim().toLowerCase();
+      const located = await this.locate(loginId);
+      if (!located || located.directory.status !== DirectoryStatus.PENDING) {
+        throw new HttpException(USER_MESSAGES.INVALID_CODE, HttpStatus.UNAUTHORIZED);
+      }
+      const valid = await this.otp.check(`${ACTIVATION_OTP_PREFIX}:${loginId}`, otp.trim());
+      if (!valid) {
+        throw new HttpException(USER_MESSAGES.INVALID_CODE, HttpStatus.UNAUTHORIZED);
+      }
+      const activationToken = await this.otp.saveActivation({
+        tenantId: located.tenantId,
+        directoryId: located.directory.id,
+        email: loginId,
+      });
+      return { activationToken };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.verifyActivation", "Could not verify the activation code");
     }
-    const valid = await this.otp.check(`activate:${loginId}`, otp.trim());
-    if (!valid) {
-      throw new UnauthorizedException("Invalid or expired code");
-    }
-    const activationToken = await this.otp.saveActivation({
-      tenantId: located.tenantId,
-      directoryId: located.directory.id,
-      email: loginId,
-    });
-    return { activationToken };
   }
 
   async completeActivation(activationToken: string, password: string): Promise<SessionAccount> {
-    const claim = await this.otp.takeActivation(activationToken.trim());
-    if (!claim) {
-      throw new UnauthorizedException("This activation link has expired");
+    try {
+      this.logger.debug("Completing account activation");
+      const claim = await this.otp.takeActivation(activationToken.trim());
+      if (!claim) {
+        throw new HttpException(USER_MESSAGES.ACTIVATION_EXPIRED, HttpStatus.UNAUTHORIZED);
+      }
+      const account = await this.data.transaction(claim.tenantId, async (repo) => {
+        const directory = await repo.findDirectoryById(claim.directoryId);
+        if (!directory || directory.collegeEmail !== claim.email || directory.status !== DirectoryStatus.PENDING) {
+          throw new HttpException(USER_MESSAGES.ACTIVATION_EXPIRED, HttpStatus.UNAUTHORIZED);
+        }
+        if (directory.userId) {
+          throw new HttpException(USER_MESSAGES.ALREADY_ACTIVE, HttpStatus.BAD_REQUEST);
+        }
+        const user = UserMapper.toNewUserAccount(directory.id);
+        user.loginId = directory.collegeEmail;
+        user.passwordHash = await hashPassword(password);
+        user.status = AccountStatus.ACTIVE;
+        user.changePasswordRequired = false;
+        user.lastLoggedIn = new Date();
+        await repo.saveUser(user);
+        directory.userId = user.id;
+        directory.status = DirectoryStatus.ACTIVE;
+        directory.updatedBy = user.id;
+        await repo.saveDirectory(directory);
+        return UserMapper.toSession(claim.tenantId, directory, user);
+      });
+      this.logger.log(`Activated ${account.email} on ${claim.tenantId}`);
+      return account;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.completeActivation", "Could not activate the account");
     }
-    const account = await this.data.transaction(claim.tenantId, async (repo) => {
-      const directory = await repo.findDirectoryById(claim.directoryId);
-      if (!directory || directory.collegeEmail !== claim.email || directory.status !== DirectoryStatus.PENDING) {
-        throw new UnauthorizedException("This activation link has expired");
-      }
-      if (directory.userId) {
-        throw new BadRequestException("This account is already active. Sign in with your password");
-      }
-      const user = new UserAccount();
-      user.id = randomUUID();
-      user.directoryId = directory.id;
-      user.loginId = directory.collegeEmail;
-      user.passwordHash = await hashPassword(password);
-      user.status = AccountStatus.ACTIVE;
-      user.changePasswordRequired = false;
-      user.lastLoggedIn = new Date();
-      user.createdBy = user.id;
-      await repo.saveUser(user);
-      directory.userId = user.id;
-      directory.status = DirectoryStatus.ACTIVE;
-      directory.updatedBy = user.id;
-      await repo.saveDirectory(directory);
-      return UserMapper.toSession(claim.tenantId, directory, user);
-    });
-    this.logger.log(`Activated ${account.email} on ${claim.tenantId}`);
-    return account;
   }
 
   async requestPasswordReset(email: string): Promise<OtpSentResDto> {
-    const loginId = email.trim().toLowerCase();
-    const located = await this.locate(loginId);
-    if (!located) {
-      throw new NotFoundException("This college email is not registered on the campus list");
+    try {
+      this.logger.debug(`Password reset code requested for ${email}`);
+      const loginId = email.trim().toLowerCase();
+      const located = await this.locate(loginId);
+      if (!located) {
+        throw new HttpException("This college email is not registered on the campus list", HttpStatus.NOT_FOUND);
+      }
+      const { directory } = located;
+      if (directory.status === DirectoryStatus.DISABLED) {
+        throw new HttpException("This account is disabled. Contact your campus administrator", HttpStatus.BAD_REQUEST);
+      }
+      if (!directory.userId || directory.status === DirectoryStatus.PENDING) {
+        throw new HttpException(
+          "This account has not been activated yet. Please activate your account first",
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      const code = await this.otp.issue(`${PASSWORD_RESET_OTP_PREFIX}:${loginId}`);
+      const debugOtp = await this.deliver(loginId, code);
+      return { destination: loginId, debugOtp };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.requestPasswordReset", "Could not send the password reset code");
     }
-    const { directory } = located;
-    if (directory.status === DirectoryStatus.DISABLED) {
-      throw new BadRequestException("This account is disabled. Contact your campus administrator");
-    }
-    if (!directory.userId || directory.status === DirectoryStatus.PENDING) {
-      throw new BadRequestException("This account has not been activated yet. Please activate your account first");
-    }
-    const code = await this.otp.issue(`forgot:${loginId}`);
-    const debugOtp = await this.deliver(loginId, code);
-    return { destination: loginId, debugOtp };
   }
 
-  async verifyPasswordReset(email: string, otp: string): Promise<{ resetToken: string }> {
-    const loginId = email.trim().toLowerCase();
-    const located = await this.locate(loginId);
-    if (!located || !located.directory.userId) {
-      throw new UnauthorizedException("Invalid or expired code");
+  async verifyPasswordReset(email: string, otp: string): Promise<PasswordResetToken> {
+    try {
+      this.logger.debug(`Verifying password reset code for ${email}`);
+      const loginId = email.trim().toLowerCase();
+      const located = await this.locate(loginId);
+      if (!located || !located.directory.userId) {
+        throw new HttpException(USER_MESSAGES.INVALID_CODE, HttpStatus.UNAUTHORIZED);
+      }
+      const valid = await this.otp.check(`${PASSWORD_RESET_OTP_PREFIX}:${loginId}`, otp.trim());
+      if (!valid) {
+        throw new HttpException(USER_MESSAGES.INVALID_CODE, HttpStatus.UNAUTHORIZED);
+      }
+      const resetToken = await this.otp.savePasswordReset({
+        tenantId: located.tenantId,
+        userId: located.directory.userId,
+        directoryId: located.directory.id,
+        email: loginId,
+      });
+      return { resetToken };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.verifyPasswordReset", "Could not verify the password reset code");
     }
-    const valid = await this.otp.check(`forgot:${loginId}`, otp.trim());
-    if (!valid) {
-      throw new UnauthorizedException("Invalid or expired code");
-    }
-    const resetToken = await this.otp.savePasswordReset({
-      tenantId: located.tenantId,
-      userId: located.directory.userId,
-      directoryId: located.directory.id,
-      email: loginId,
-    });
-    return { resetToken };
   }
 
   async completePasswordReset(resetToken: string, password: string): Promise<SessionAccount> {
-    const claim = await this.otp.takePasswordReset(resetToken.trim());
-    if (!claim) {
-      throw new UnauthorizedException("This password reset link has expired");
+    try {
+      this.logger.debug("Completing password reset");
+      const claim = await this.otp.takePasswordReset(resetToken.trim());
+      if (!claim) {
+        throw new HttpException(USER_MESSAGES.PASSWORD_RESET_EXPIRED, HttpStatus.UNAUTHORIZED);
+      }
+      const account = await this.data.transaction(claim.tenantId, async (repo) => {
+        const directory = await repo.findDirectoryById(claim.directoryId);
+        if (!directory || directory.collegeEmail !== claim.email) {
+          throw new HttpException(USER_MESSAGES.PASSWORD_RESET_EXPIRED, HttpStatus.UNAUTHORIZED);
+        }
+        const user = await repo.findUserById(claim.userId);
+        if (!user) {
+          throw new HttpException(USER_MESSAGES.USER_ACCOUNT_NOT_FOUND, HttpStatus.UNAUTHORIZED);
+        }
+        user.passwordHash = await hashPassword(password);
+        user.changePasswordRequired = false;
+        user.updatedBy = user.id;
+        user.lastLoggedIn = new Date();
+        await repo.saveUser(user);
+        return UserMapper.toSession(claim.tenantId, directory, user);
+      });
+      this.logger.log(`Password reset completed for ${account.email} on ${claim.tenantId}`);
+      return account;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.completePasswordReset", "Could not reset the password");
     }
-    const account = await this.data.transaction(claim.tenantId, async (repo) => {
-      const directory = await repo.findDirectoryById(claim.directoryId);
-      if (!directory || directory.collegeEmail !== claim.email) {
-        throw new UnauthorizedException("This password reset link has expired");
-      }
-      const user = await repo.findUserById(claim.userId);
-      if (!user) {
-        throw new UnauthorizedException("User account not found");
-      }
-      user.passwordHash = await hashPassword(password);
-      user.changePasswordRequired = false;
-      user.updatedBy = user.id;
-      user.lastLoggedIn = new Date();
-      await repo.saveUser(user);
-      return UserMapper.toSession(claim.tenantId, directory, user);
-    });
-    this.logger.log(`Password reset completed for ${account.email} on ${claim.tenantId}`);
-    return account;
   }
 
   async requestAlumniOtp(tenantId: string, usn: string, mobile: string): Promise<OtpSentResDto> {
-    const directory = await this.requireApprovedAlumni(tenantId, usn, mobile);
-    const code = await this.otp.issue(`alumni:${tenantId}:${directory.usn}`);
-    const debugOtp = this.debugCode(code);
-    return { destination: directory.mobile ?? mobile, debugOtp };
+    try {
+      this.logger.debug(`Alumni code requested for ${usn} on ${tenantId}`);
+      const directory = await this.requireApprovedAlumni(tenantId, usn, mobile);
+      const code = await this.otp.issue(`${ALUMNI_OTP_PREFIX}:${tenantId}:${directory.usn}`);
+      const debugOtp = this.debugCode(code);
+      return { destination: directory.mobile ?? mobile, debugOtp };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.requestAlumniOtp tenantId=${tenantId} usn=${usn}`, "Could not send the alumni code");
+    }
   }
 
   async completeAlumni(
@@ -424,281 +544,254 @@ export class UserService {
     otp: string,
     password: string,
   ): Promise<SessionAccount> {
-    const directory = await this.requireApprovedAlumni(tenantId, usn, mobile);
-    const valid = await this.otp.check(`alumni:${tenantId}:${directory.usn}`, otp.trim());
-    if (!valid) {
-      throw new UnauthorizedException("Invalid or expired code");
+    try {
+      this.logger.debug(`Completing alumni sign-up for ${usn} on ${tenantId}`);
+      const directory = await this.requireApprovedAlumni(tenantId, usn, mobile);
+      const valid = await this.otp.check(`${ALUMNI_OTP_PREFIX}:${tenantId}:${directory.usn}`, otp.trim());
+      if (!valid) {
+        throw new HttpException(USER_MESSAGES.INVALID_CODE, HttpStatus.UNAUTHORIZED);
+      }
+      await this.assertLoginAvailable(tenantId, directory.id, directory.usn);
+      const account = await this.data.transaction(tenantId, async (repo) => {
+        const current = await repo.findDirectoryById(directory.id);
+        if (!current || current.role !== DirectoryRole.ALUMNI || current.status !== DirectoryStatus.ACTIVE) {
+          throw new HttpException("This alumni account is not approved yet", HttpStatus.BAD_REQUEST);
+        }
+        const user = (await repo.findUserByDirectoryId(current.id)) ?? UserMapper.toNewUserAccount(current.id);
+        user.loginId = current.usn;
+        user.passwordHash = await hashPassword(password);
+        user.changePasswordRequired = false;
+        user.lastLoggedIn = new Date();
+        user.status = AccountStatus.ACTIVE;
+        user.updatedBy = user.id;
+        await repo.saveUser(user);
+        current.userId = user.id;
+        current.updatedBy = user.id;
+        await repo.saveDirectory(current);
+        return UserMapper.toSession(tenantId, current, user);
+      });
+      await this.upsertGlobalLogin(tenantId, directory.id, directory.usn);
+      this.logger.log(`Alumni login ready for ${directory.usn} on ${tenantId}`);
+      return account;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.completeAlumni tenantId=${tenantId} usn=${usn}`, "Could not set up the alumni login");
     }
-    await this.assertLoginAvailable(tenantId, directory.id, directory.usn);
-    const account = await this.data.transaction(tenantId, async (repo) => {
-      const current = await repo.findDirectoryById(directory.id);
-      if (!current || current.role !== DirectoryRole.ALUMNI || current.status !== DirectoryStatus.ACTIVE) {
-        throw new BadRequestException("This alumni account is not approved yet");
-      }
-      let user = await repo.findUserByDirectoryId(current.id);
-      if (!user) {
-        user = new UserAccount();
-        user.id = randomUUID();
-        user.directoryId = current.id;
-        user.createdBy = user.id;
-      }
-      user.loginId = current.usn;
-      user.passwordHash = await hashPassword(password);
-      user.changePasswordRequired = false;
-      user.lastLoggedIn = new Date();
-      user.status = AccountStatus.ACTIVE;
-      user.updatedBy = user.id;
-      await repo.saveUser(user);
-      current.userId = user.id;
-      current.updatedBy = user.id;
-      await repo.saveDirectory(current);
-      return UserMapper.toSession(tenantId, current, user);
-    });
-    await this.upsertGlobalLogin(tenantId, directory.id, directory.usn);
-    this.logger.log(`Alumni login ready for ${directory.usn} on ${tenantId}`);
-    return account;
   }
 
   async authenticate(email: string, password: string): Promise<LoginLookup> {
-    const trimmed = email.trim();
-    const isEmail = trimmed.includes("@");
-    const loginId = isEmail ? trimmed.toLowerCase() : trimmed.toUpperCase();
-    const located = await this.locate(loginId);
-    if (!located) {
-      return { kind: "missing" };
-    }
-    const { tenantId, directory } = located;
-    if (directory.status === DirectoryStatus.DISABLED) {
-      return { kind: "disabled" };
-    }
-    if (isEmail && directory.role === DirectoryRole.ALUMNI) {
-      return { kind: "use-usn" };
-    }
-    if (isEmail && !isCollegeEmail(loginId, collegeEmailDomain(this.config, tenantId))) {
-      return { kind: "invalid" };
-    }
-    if (!isEmail && directory.role !== DirectoryRole.ALUMNI) {
-      return { kind: "invalid" };
-    }
-    if (directory.role === DirectoryRole.ALUMNI) {
-      if (directory.status !== DirectoryStatus.ACTIVE) {
-        return directory.mobile ? { kind: "awaiting-approval" } : { kind: "needs-mobile" };
+    try {
+      this.logger.debug(`Authenticating ${email}`);
+      const trimmed = email.trim();
+      const isEmail = trimmed.includes("@");
+      const loginId = isEmail ? trimmed.toLowerCase() : trimmed.toUpperCase();
+      const located = await this.locate(loginId);
+      if (!located) {
+        return { kind: "missing" };
+      }
+      const { tenantId, directory } = located;
+      if (directory.status === DirectoryStatus.DISABLED) {
+        return { kind: "disabled" };
+      }
+      if (isEmail && directory.role === DirectoryRole.ALUMNI) {
+        return { kind: "use-usn" };
+      }
+      if (isEmail && !isCollegeEmail(loginId, collegeEmailDomain(this.config, tenantId))) {
+        return { kind: "invalid" };
+      }
+      if (!isEmail && directory.role !== DirectoryRole.ALUMNI) {
+        return { kind: "invalid" };
+      }
+      if (directory.role === DirectoryRole.ALUMNI) {
+        if (directory.status !== DirectoryStatus.ACTIVE) {
+          return directory.mobile ? { kind: "awaiting-approval" } : { kind: "needs-mobile" };
+        }
+        const user = await this.data.findUserByDirectoryId(tenantId, directory.id);
+        if (!user || user.status !== AccountStatus.ACTIVE || user.loginId !== directory.usn) {
+          return { kind: "needs-otp" };
+        }
+        return await this.acceptPassword(tenantId, directory, user, password, loginId);
       }
       const user = await this.data.findUserByDirectoryId(tenantId, directory.id);
-      if (!user || user.status !== AccountStatus.ACTIVE || user.loginId !== directory.usn) {
-        return { kind: "needs-otp" };
+      if (!user || directory.status === DirectoryStatus.PENDING) {
+        return { kind: "pending" };
       }
-      return this.acceptPassword(tenantId, directory, user, password, loginId);
+      if (user.status === AccountStatus.DISABLED) {
+        return { kind: "disabled" };
+      }
+      return await this.acceptPassword(tenantId, directory, user, password, loginId);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.authenticate", "Could not sign you in");
     }
-    const user = await this.data.findUserByDirectoryId(tenantId, directory.id);
-    if (!user || directory.status === DirectoryStatus.PENDING) {
-      return { kind: "pending" };
-    }
-    if (user.status === AccountStatus.DISABLED) {
-      return { kind: "disabled" };
-    }
-    return this.acceptPassword(tenantId, directory, user, password, loginId);
   }
 
   async changePassword(userId: string, password: string): Promise<void> {
-    const tenantId = this.tenantContext.getTenantId();
-    const user = await this.data.findUserById(tenantId, userId);
-    if (!user) {
-      throw new NotFoundException("Account not found");
+    try {
+      this.logger.debug(`User ${userId} is changing the password`);
+      const tenantId = this.tenantContext.getTenantId();
+      const user = await this.data.findUserById(tenantId, userId);
+      if (!user) {
+        throw new HttpException(USER_MESSAGES.ACCOUNT_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      user.passwordHash = await hashPassword(password);
+      user.changePasswordRequired = false;
+      user.updatedBy = userId;
+      await this.data.saveUser(tenantId, user);
+      this.logger.log(`Password changed for user ${userId} on ${tenantId}`);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.changePassword userId=${userId}`, "Could not change the password");
     }
-    user.passwordHash = await hashPassword(password);
-    user.changePasswordRequired = false;
-    user.updatedBy = userId;
-    await this.data.saveUser(tenantId, user);
-    this.logger.log(`Password changed for user ${userId} on ${tenantId}`);
   }
 
-  private async applyRow(namespace: string, actorId: string, row: DirectoryCsvRow): Promise<"created" | "updated" | "skipped"> {
-    const outcome = await this.data.transaction(namespace, async (repo) => {
-      const byEmail = await repo.findDirectoryByCollegeEmail(row.collegeEmail);
-      if (byEmail && byEmail.usn !== row.usn) {
-        throw new ConflictException("College email belongs to a different USN");
-      }
-      const existing = await repo.findDirectoryByUsn(row.usn);
-      if (!existing) {
-        const created = this.newDirectory(actorId, row);
-        await repo.saveDirectory(created);
-        if (created.role === DirectoryRole.ALUMNI) {
-          return { kind: "created" as const, directory: created, loginId: null as string | null, clearLogin: false };
+  private async applyRow(namespace: string, actorId: string, row: DirectoryCsvRow): Promise<ImportRowOutcome> {
+    try {
+      this.logger.debug(`User ${actorId} is importing row ${row.rowNumber} (USN ${row.usn}) on ${namespace}`);
+      const outcome = await this.data.transaction(namespace, async (repo): Promise<ImportRowResult> => {
+        const byEmail = await repo.findDirectoryByCollegeEmail(row.collegeEmail);
+        if (byEmail && byEmail.usn !== row.usn) {
+          throw new HttpException("College email belongs to a different USN", HttpStatus.CONFLICT);
         }
-        await this.openCollegeAccount(repo, created, row.password ?? "", actorId);
-        return { kind: "created" as const, directory: created, loginId: created.collegeEmail, clearLogin: false };
-      }
-      if (existing.role === DirectoryRole.ALUMNI && existing.status === DirectoryStatus.ACTIVE && row.role !== DirectoryRole.ALUMNI) {
-        throw new ConflictException("This USN is already an active alumni account");
-      }
-      const becomingAlumni = existing.role !== DirectoryRole.ALUMNI && row.role === DirectoryRole.ALUMNI;
-      if (!row.password && !becomingAlumni && this.sameDirectory(existing, row)) {
-        const loginId = existing.role === DirectoryRole.ALUMNI ? existing.usn : existing.collegeEmail;
-        return {
-          kind: "skipped" as const,
-          directory: existing,
-          loginId: existing.role === DirectoryRole.ALUMNI && existing.status !== DirectoryStatus.ACTIVE ? null : loginId,
-          clearLogin: false,
-        };
-      }
-      this.assignDirectory(existing, row, actorId);
-      await repo.saveDirectory(existing);
-      if (existing.role === DirectoryRole.ALUMNI) {
-        const user = existing.userId ? await repo.findUserByDirectoryId(existing.id) : null;
-        if (user && user.loginId !== existing.usn) {
-          user.status = AccountStatus.DISABLED;
-          user.updatedBy = actorId;
-          await repo.saveUser(user);
+        const existing = await repo.findDirectoryByUsn(row.usn);
+        if (!existing) {
+          const created = UserMapper.toNewDirectory(actorId, row);
+          await repo.saveDirectory(created);
+          if (created.role === DirectoryRole.ALUMNI) {
+            return { kind: "created", directory: created, loginId: null, clearLogin: false };
+          }
+          await this.openCollegeAccount(repo, created, row.password ?? "", actorId);
+          return { kind: "created", directory: created, loginId: created.collegeEmail, clearLogin: false };
         }
-        return {
-          kind: "updated" as const,
-          directory: existing,
-          loginId: existing.status === DirectoryStatus.ACTIVE ? existing.usn : null,
-          clearLogin: existing.status !== DirectoryStatus.ACTIVE,
-        };
+        if (existing.role === DirectoryRole.ALUMNI && existing.status === DirectoryStatus.ACTIVE && row.role !== DirectoryRole.ALUMNI) {
+          throw new HttpException("This USN is already an active alumni account", HttpStatus.CONFLICT);
+        }
+        const becomingAlumni = existing.role !== DirectoryRole.ALUMNI && row.role === DirectoryRole.ALUMNI;
+        if (!row.password && !becomingAlumni && isDirectoryUnchanged(existing, row)) {
+          const loginId = existing.role === DirectoryRole.ALUMNI ? existing.usn : existing.collegeEmail;
+          return {
+            kind: "skipped",
+            directory: existing,
+            loginId: existing.role === DirectoryRole.ALUMNI && existing.status !== DirectoryStatus.ACTIVE ? null : loginId,
+            clearLogin: false,
+          };
+        }
+        UserMapper.applyDirectoryRow(existing, row, actorId);
+        await repo.saveDirectory(existing);
+        if (existing.role === DirectoryRole.ALUMNI) {
+          const user = existing.userId ? await repo.findUserByDirectoryId(existing.id) : null;
+          if (user && user.loginId !== existing.usn) {
+            user.status = AccountStatus.DISABLED;
+            user.updatedBy = actorId;
+            await repo.saveUser(user);
+          }
+          return {
+            kind: "updated",
+            directory: existing,
+            loginId: existing.status === DirectoryStatus.ACTIVE ? existing.usn : null,
+            clearLogin: existing.status !== DirectoryStatus.ACTIVE,
+          };
+        }
+        if (row.password) {
+          await this.openCollegeAccount(repo, existing, row.password, actorId);
+        }
+        return { kind: "updated", directory: existing, loginId: existing.collegeEmail, clearLogin: false };
+      });
+      if (outcome.clearLogin) {
+        await this.removeGlobalLogin(namespace, outcome.directory.id);
+      } else if (outcome.loginId) {
+        await this.upsertGlobalLogin(namespace, outcome.directory.id, outcome.loginId);
       }
-      if (row.password) {
-        await this.openCollegeAccount(repo, existing, row.password, actorId);
-      }
-      return { kind: "updated" as const, directory: existing, loginId: existing.collegeEmail, clearLogin: false };
-    });
-    if (outcome.clearLogin) {
-      await this.removeGlobalLogin(namespace, outcome.directory.id);
-    } else if (outcome.loginId) {
-      await this.upsertGlobalLogin(namespace, outcome.directory.id, outcome.loginId);
+      return outcome.kind;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.applyRow namespace=${namespace} actorId=${actorId} row=${row.rowNumber}`,
+        USER_MESSAGES.IMPORT_ROW_FAILED,
+      );
     }
-    return outcome.kind;
-  }
-
-  private newDirectory(actorId: string, row: DirectoryCsvRow): CampusDirectory {
-    const directory = new CampusDirectory();
-    directory.id = randomUUID();
-    directory.usn = row.usn;
-    directory.fullName = row.fullName;
-    directory.collegeEmail = row.collegeEmail;
-    directory.personalEmail = row.personalEmail;
-    directory.department = row.department;
-    directory.batch = row.batch;
-    directory.program = row.program;
-    directory.role = row.role;
-    directory.mobile = row.mobile;
-    directory.parentPhone = row.role === DirectoryRole.STUDENT ? row.parentPhone : null;
-    directory.isHostelite = row.role === DirectoryRole.STUDENT ? row.isHostelite : false;
-    directory.status = row.role === DirectoryRole.ALUMNI ? DirectoryStatus.PENDING : DirectoryStatus.ACTIVE;
-    directory.userId = null;
-    directory.createdBy = actorId;
-    return directory;
-  }
-
-  private assignDirectory(existing: CampusDirectory, row: DirectoryCsvRow, actorId: string): void {
-    const becomingAlumni = existing.role !== DirectoryRole.ALUMNI && row.role === DirectoryRole.ALUMNI;
-    existing.fullName = row.fullName;
-    existing.collegeEmail = row.collegeEmail;
-    if (row.personalEmailProvided) {
-      existing.personalEmail = row.personalEmail;
-    }
-    if (row.mobileProvided) {
-      existing.mobile = row.mobile;
-    }
-    if (row.parentPhoneProvided) {
-      existing.parentPhone = row.role === DirectoryRole.STUDENT ? row.parentPhone : null;
-    }
-    existing.department = row.department;
-    existing.batch = row.batch;
-    existing.program = row.program;
-    existing.role = row.role;
-    existing.isHostelite = row.role === DirectoryRole.STUDENT ? row.isHostelite : false;
-    if (becomingAlumni) {
-      existing.status = DirectoryStatus.PENDING;
-      existing.isHostelite = false;
-      if (!row.mobileProvided) {
-        existing.mobile = null;
-      }
-      if (!row.parentPhoneProvided) {
-        existing.parentPhone = null;
-      }
-    }
-    existing.updatedBy = actorId;
-  }
-
-  private sameDirectory(existing: CampusDirectory, row: DirectoryCsvRow): boolean {
-    const personalSame = row.personalEmailProvided ? (existing.personalEmail ?? null) === row.personalEmail : true;
-    const mobileSame = row.mobileProvided ? (existing.mobile ?? null) === row.mobile : true;
-    const parentPhoneSame = row.parentPhoneProvided
-      ? (existing.parentPhone ?? null) === row.parentPhone
-      : true;
-    return (
-      existing.fullName === row.fullName &&
-      existing.collegeEmail === row.collegeEmail &&
-      personalSame &&
-      mobileSame &&
-      parentPhoneSame &&
-      (existing.department ?? null) === row.department &&
-      (existing.batch ?? null) === row.batch &&
-      (existing.program ?? null) === row.program &&
-      existing.role === row.role &&
-      Boolean(existing.isHostelite) === row.isHostelite
-    );
   }
 
   private async assertLoginAvailable(tenantId: string, directoryId: string, loginId: string): Promise<void> {
-    const existing = await this.data.findGlobalByLoginId(GLOBAL_NAMESPACE, loginId);
-    if (existing && (existing.tenantId !== tenantId || existing.directoryId !== directoryId)) {
-      throw new ConflictException("This email is already registered to another campus");
+    try {
+      this.logger.debug(`Checking login ${loginId} is free for directory ${directoryId} on ${tenantId}`);
+      const existing = await this.data.findGlobalByLoginId(GLOBAL_NAMESPACE, loginId);
+      if (existing && (existing.tenantId !== tenantId || existing.directoryId !== directoryId)) {
+        throw new HttpException(USER_MESSAGES.LOGIN_TAKEN, HttpStatus.CONFLICT);
+      }
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.assertLoginAvailable tenantId=${tenantId} directoryId=${directoryId}`,
+        "Could not check the login",
+      );
     }
   }
 
   private async upsertGlobalLogin(tenantId: string, directoryId: string, loginId: string): Promise<void> {
-    await this.assertLoginAvailable(tenantId, directoryId, loginId);
-    await this.data.transaction(GLOBAL_NAMESPACE, async (repo) => {
-      const byDirectory = await repo.findGlobalByDirectory(tenantId, directoryId);
-      const byLogin = await repo.findGlobalByLoginId(loginId);
-      if (byLogin && (byLogin.tenantId !== tenantId || byLogin.directoryId !== directoryId)) {
-        throw new ConflictException("This email is already registered to another campus");
-      }
-      if (byDirectory) {
-        if (byDirectory.loginId !== loginId) {
-          byDirectory.loginId = loginId;
-          await repo.saveGlobalLogin(byDirectory);
+    try {
+      this.logger.debug(`Saving global login ${loginId} for directory ${directoryId} on ${tenantId}`);
+      await this.assertLoginAvailable(tenantId, directoryId, loginId);
+      await this.data.transaction(GLOBAL_NAMESPACE, async (repo) => {
+        const byDirectory = await repo.findGlobalByDirectory(tenantId, directoryId);
+        const byLogin = await repo.findGlobalByLoginId(loginId);
+        if (byLogin && (byLogin.tenantId !== tenantId || byLogin.directoryId !== directoryId)) {
+          throw new HttpException(USER_MESSAGES.LOGIN_TAKEN, HttpStatus.CONFLICT);
         }
-        return;
-      }
-      const created = new GlobalLogin();
-      created.id = randomUUID();
-      created.loginId = loginId;
-      created.tenantId = tenantId;
-      created.directoryId = directoryId;
-      await repo.saveGlobalLogin(created);
-    });
+        if (byDirectory) {
+          if (byDirectory.loginId !== loginId) {
+            byDirectory.loginId = loginId;
+            await repo.saveGlobalLogin(byDirectory);
+          }
+          return;
+        }
+        await repo.saveGlobalLogin(UserMapper.toGlobalLogin(loginId, tenantId, directoryId));
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.upsertGlobalLogin tenantId=${tenantId} directoryId=${directoryId}`,
+        "Could not save the login",
+      );
+    }
   }
 
-  private async locate(loginId: string): Promise<{ tenantId: string; directory: CampusDirectory } | null> {
-    const globalLogin = await this.data.findGlobalByLoginId(GLOBAL_NAMESPACE, loginId);
-    if (globalLogin) {
-      const directory = await this.data.findDirectoryById(globalLogin.tenantId, globalLogin.directoryId);
-      if (directory) {
-        return { tenantId: globalLogin.tenantId, directory };
+  private async locate(loginId: string): Promise<LocatedDirectory | null> {
+    try {
+      this.logger.debug(`Locating campus directory for login ${loginId}`);
+      const globalLogin = await this.data.findGlobalByLoginId(GLOBAL_NAMESPACE, loginId);
+      if (globalLogin) {
+        const directory = await this.data.findDirectoryById(globalLogin.tenantId, globalLogin.directoryId);
+        if (directory) {
+          return { tenantId: globalLogin.tenantId, directory };
+        }
       }
+      const defaultTenant = this.config.get<string>("DEFAULT_TENANT_ID") || FALLBACK_TENANT_ID;
+      const fallbackDir = await this.data.findDirectoryByCollegeEmail(defaultTenant, loginId);
+      if (fallbackDir) {
+        return { tenantId: defaultTenant, directory: fallbackDir };
+      }
+      const byUsn = await this.data.findDirectoryByUsn(defaultTenant, loginId.toUpperCase());
+      if (byUsn) {
+        return { tenantId: defaultTenant, directory: byUsn };
+      }
+      return null;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.locate", "Could not find your campus account");
     }
-    const defaultTenant = this.config.get<string>("DEFAULT_TENANT_ID") || "nmit";
-    const fallbackDir = await this.data.findDirectoryByCollegeEmail(defaultTenant, loginId);
-    if (fallbackDir) {
-      return { tenantId: defaultTenant, directory: fallbackDir };
-    }
-    const byUsn = await this.data.findDirectoryByUsn(defaultTenant, loginId.toUpperCase());
-    if (byUsn) {
-      return { tenantId: defaultTenant, directory: byUsn };
-    }
-    return null;
   }
 
   private async requireDirectory(namespace: string, usn: string): Promise<CampusDirectory> {
-    const directory = await this.data.findDirectoryByUsn(namespace, usn.trim().toUpperCase());
-    if (!directory) {
-      throw new NotFoundException("This USN is not on the campus list");
+    try {
+      this.logger.debug(`Loading directory for USN ${usn} on ${namespace}`);
+      const directory = await this.data.findDirectoryByUsn(namespace, usn.trim().toUpperCase());
+      if (!directory) {
+        throw new HttpException(USER_MESSAGES.USN_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      return directory;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.requireDirectory namespace=${namespace} usn=${usn}`, "Could not load the directory record");
     }
-    return directory;
   }
 
   private async acceptPassword(
@@ -708,14 +801,19 @@ export class UserService {
     password: string,
     loginId: string,
   ): Promise<LoginLookup> {
-    const matches = await verifyPassword(password, user.passwordHash);
-    if (!matches || user.loginId !== loginId) {
-      return { kind: "invalid" };
+    try {
+      this.logger.debug(`Checking the password of user ${user.id} on ${tenantId}`);
+      const matches = await verifyPassword(password, user.passwordHash);
+      if (!matches || user.loginId !== loginId) {
+        return { kind: "invalid" };
+      }
+      user.lastLoggedIn = new Date();
+      user.updatedBy = user.id;
+      await this.data.saveUser(tenantId, user);
+      return { kind: "ok", account: UserMapper.toSession(tenantId, directory, user) };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.acceptPassword tenantId=${tenantId} userId=${user.id}`, "Could not sign you in");
     }
-    user.lastLoggedIn = new Date();
-    user.updatedBy = user.id;
-    await this.data.saveUser(tenantId, user);
-    return { kind: "ok", account: UserMapper.toSession(tenantId, directory, user) };
   }
 
   private async openCollegeAccount(
@@ -724,204 +822,231 @@ export class UserService {
     password: string,
     actorId: string,
   ): Promise<void> {
-    if (password.length < 6) {
-      throw new BadRequestException("College password is required");
+    try {
+      this.logger.debug(`User ${actorId} is opening the college account for directory ${directory.id}`);
+      if (password.length < MIN_COLLEGE_PASSWORD_LENGTH) {
+        throw new HttpException(USER_MESSAGES.COLLEGE_PASSWORD_REQUIRED, HttpStatus.BAD_REQUEST);
+      }
+      const existingUser = directory.id ? await repo.findUserByDirectoryId(directory.id) : null;
+      const user = existingUser ?? UserMapper.toNewUserAccount(directory.id, actorId);
+      user.loginId = directory.collegeEmail;
+      user.passwordHash = await hashPassword(password);
+      user.status = AccountStatus.ACTIVE;
+      user.changePasswordRequired = true;
+      user.updatedBy = actorId;
+      await repo.saveUser(user);
+      directory.userId = user.id;
+      directory.status = DirectoryStatus.ACTIVE;
+      directory.updatedBy = actorId;
+      await repo.saveDirectory(directory);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.openCollegeAccount actorId=${actorId} directoryId=${directory.id}`,
+        "Could not open the college account",
+      );
     }
-    let user = directory.id ? await repo.findUserByDirectoryId(directory.id) : null;
-    if (!user) {
-      user = new UserAccount();
-      user.id = randomUUID();
-      user.directoryId = directory.id;
-      user.createdBy = actorId;
-    }
-    user.loginId = directory.collegeEmail;
-    user.passwordHash = await hashPassword(password);
-    user.status = AccountStatus.ACTIVE;
-    user.changePasswordRequired = true;
-    user.updatedBy = actorId;
-    await repo.saveUser(user);
-    directory.userId = user.id;
-    directory.status = DirectoryStatus.ACTIVE;
-    directory.updatedBy = actorId;
-    await repo.saveDirectory(directory);
   }
 
   private async disableCollegeLogin(namespace: string, directory: CampusDirectory, actorId: string): Promise<void> {
-    if (directory.userId) {
-      const user = await this.data.findUserById(namespace, directory.userId);
-      if (user && user.loginId !== directory.usn) {
-        user.status = AccountStatus.DISABLED;
-        user.updatedBy = actorId;
-        await this.data.saveUser(namespace, user);
+    try {
+      this.logger.debug(`User ${actorId} is disabling the college login for directory ${directory.id} on ${namespace}`);
+      if (directory.userId) {
+        const user = await this.data.findUserById(namespace, directory.userId);
+        if (user && user.loginId !== directory.usn) {
+          user.status = AccountStatus.DISABLED;
+          user.updatedBy = actorId;
+          await this.data.saveUser(namespace, user);
+        }
       }
+      await this.removeGlobalLogin(namespace, directory.id);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.disableCollegeLogin namespace=${namespace} directoryId=${directory.id}`,
+        "Could not disable the college login",
+      );
     }
-    await this.removeGlobalLogin(namespace, directory.id);
   }
 
   private async removeGlobalLogin(tenantId: string, directoryId: string): Promise<void> {
-    await this.data.transaction(GLOBAL_NAMESPACE, async (repo) => {
-      const existing = await repo.findGlobalByDirectory(tenantId, directoryId);
-      if (existing) {
-        await repo.removeGlobalLogin(existing.id);
-      }
-    });
+    try {
+      this.logger.debug(`Removing global login for directory ${directoryId} on ${tenantId}`);
+      await this.data.transaction(GLOBAL_NAMESPACE, async (repo) => {
+        const existing = await repo.findGlobalByDirectory(tenantId, directoryId);
+        if (existing) {
+          await repo.removeGlobalLogin(existing.id);
+        }
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.removeGlobalLogin tenantId=${tenantId} directoryId=${directoryId}`,
+        "Could not remove the login",
+      );
+    }
   }
 
   private async requireApprovedAlumni(tenantId: string, usn: string, mobile: string): Promise<CampusDirectory> {
-    const directory = await this.requireDirectory(tenantId, usn);
-    if (directory.role !== DirectoryRole.ALUMNI) {
-      throw new BadRequestException("This USN is not an alumni record. Contact the campus admin");
+    try {
+      this.logger.debug(`Checking alumni ${usn} is approved on ${tenantId}`);
+      const directory = await this.requireDirectory(tenantId, usn);
+      if (directory.role !== DirectoryRole.ALUMNI) {
+        throw new HttpException(USER_MESSAGES.NOT_ALUMNI_CONTACT_ADMIN, HttpStatus.BAD_REQUEST);
+      }
+      if (directory.status === DirectoryStatus.PENDING || directory.status === DirectoryStatus.GRADUATED) {
+        throw new HttpException(
+          directory.mobile ? "Waiting for admin approval" : "Submit your mobile number for admin verification",
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      if (directory.status !== DirectoryStatus.ACTIVE) {
+        throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.BAD_REQUEST);
+      }
+      const normalized = normalizeMobile(mobile);
+      if (!normalized || directory.mobile !== normalized) {
+        throw new HttpException("This mobile number does not match the approved number", HttpStatus.BAD_REQUEST);
+      }
+      return directory;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.requireApprovedAlumni tenantId=${tenantId} usn=${usn}`, "Could not verify the alumni account");
     }
-    if (directory.status === DirectoryStatus.PENDING || directory.status === DirectoryStatus.GRADUATED) {
-      throw new BadRequestException(
-        directory.mobile ? "Waiting for admin approval" : "Submit your mobile number for admin verification",
-      );
-    }
-    if (directory.status !== DirectoryStatus.ACTIVE) {
-      throw new BadRequestException("This account is disabled");
-    }
-    const normalized = normalizeMobile(mobile);
-    if (!normalized || directory.mobile !== normalized) {
-      throw new BadRequestException("This mobile number does not match the approved number");
-    }
-    return directory;
+  }
+
+  private isProduction(): boolean {
+    return this.config.get<string>("NODE_ENV") === PRODUCTION_ENV;
   }
 
   private debugCode(otp: string): string | undefined {
-    if (this.config.get<string>("NODE_ENV") === "production") {
-      throw new ServiceUnavailableException("SMS is not configured");
+    if (this.isProduction()) {
+      throw new HttpException("SMS is not configured", HttpStatus.SERVICE_UNAVAILABLE);
     }
     return otp;
   }
 
   private async deliver(to: string, otp: string): Promise<string | undefined> {
-    let delivered = false;
     try {
-      delivered = await this.mail.sendOtp(to, otp);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "unknown error";
-      this.logger.error(`OTP delivery failed for ${to}: ${message}`);
-      if (this.config.get<string>("NODE_ENV") === "production") {
-        throw new ServiceUnavailableException("The verification email could not be sent");
+      this.logger.debug(`Sending a verification code to ${to}`);
+      let delivered = false;
+      try {
+        delivered = await this.mail.sendOtp(to, otp);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "unknown error";
+        this.logger.error(`OTP delivery failed for ${to}: ${message}`);
+        if (this.isProduction()) {
+          throw new HttpException("The verification email could not be sent", HttpStatus.SERVICE_UNAVAILABLE);
+        }
       }
+      if (delivered) {
+        return undefined;
+      }
+      if (this.isProduction()) {
+        throw new HttpException("Email is not configured", HttpStatus.SERVICE_UNAVAILABLE);
+      }
+      return otp;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.deliver", "Could not send the verification email");
     }
-    if (delivered) {
-      return undefined;
-    }
-    if (this.config.get<string>("NODE_ENV") === "production") {
-      throw new ServiceUnavailableException("Email is not configured");
-    }
-    return otp;
   }
 
-  async getStudentForOutpass(userId: string): Promise<{
-    fullName: string;
-    usn: string | null;
-    isHostelite: boolean;
-    parentPhone: string | null;
-  }> {
-    const namespace = this.tenantContext.getTenantId();
-    const user = await this.data.findUserById(namespace, userId);
-    if (!user) {
-      throw new NotFoundException("User account not found");
+  async getStudentForOutpass(userId: string): Promise<StudentOutpassInfo> {
+    try {
+      this.logger.debug(`Loading outpass student details for user ${userId}`);
+      const namespace = this.tenantContext.getTenantId();
+      const user = await this.data.findUserById(namespace, userId);
+      if (!user) {
+        throw new HttpException(USER_MESSAGES.USER_ACCOUNT_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      const directory = await this.data.findDirectoryById(namespace, user.directoryId);
+      const profile = await this.data.findProfileByUserId(namespace, userId);
+      const fullName = joinFullName(profile?.firstName, profile?.lastName) || directory?.fullName || DEFAULT_DISPLAY_NAME;
+      return {
+        fullName,
+        usn: directory?.usn ?? null,
+        isHostelite: directory?.isHostelite ?? false,
+        parentPhone: directory?.parentPhone ?? null,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.getStudentForOutpass userId=${userId}`, "Could not load the student details");
     }
-    const directory = await this.data.findDirectoryById(namespace, user.directoryId);
-    const profile = await this.data.findProfileByUserId(namespace, userId);
-    const fullName =
-      [profile?.firstName, profile?.lastName].filter(Boolean).join(" ").trim() ||
-      directory?.fullName ||
-      "Student";
-    const isHostelite = directory?.isHostelite ?? false;
-    return {
-      fullName,
-      usn: directory?.usn ?? null,
-      isHostelite,
-      parentPhone: directory?.parentPhone ?? null,
-    };
   }
 
   /** Phone + display name for ChangePay external customer login. */
-  async getFoodCustomerContact(userId: string): Promise<{ phone: string; profileName: string }> {
-    const fallbackPhone = (this.config.get<string>("changepay.defaultCustomerPhone") || "").trim();
-    const localUserId = (this.config.get<string>("LOCAL_LOGIN_USER_ID") || "").trim();
-    const localName = (this.config.get<string>("LOCAL_LOGIN_FULL_NAME") || "Student").trim();
+  async getFoodCustomerContact(userId: string): Promise<FoodCustomerContact> {
+    try {
+      this.logger.debug(`Loading food customer contact for user ${userId}`);
+      const fallbackPhone = (this.config.get<string>("changepay.defaultCustomerPhone") || "").trim();
+      const localUserId = (this.config.get<string>("LOCAL_LOGIN_USER_ID") || "").trim();
+      const localName = (this.config.get<string>("LOCAL_LOGIN_FULL_NAME") || DEFAULT_DISPLAY_NAME).trim();
 
-    const toE164 = (raw: string): string | null => {
-      const digits = normalizeMobile(raw);
-      if (!digits) {
-        return null;
+      // Synthetic local-dev JWT subject is not a campus DB user.
+      if (localUserId && userId === localUserId) {
+        const phone = toE164Mobile(fallbackPhone);
+        if (!phone) {
+          throw new HttpException("Set CHANGEPAY_DEFAULT_CUSTOMER_PHONE for local food ordering", HttpStatus.BAD_REQUEST);
+        }
+        return { phone, profileName: localName || DEFAULT_DISPLAY_NAME };
       }
-      if (digits.startsWith("91") && digits.length >= 12) {
-        return `+${digits}`;
-      }
-      if (digits.length === 10) {
-        return `+91${digits}`;
-      }
-      return `+${digits}`;
-    };
 
-    // Synthetic local-dev JWT subject is not a campus DB user.
-    if (localUserId && userId === localUserId) {
-      const phone = toE164(fallbackPhone);
-      if (!phone) {
-        throw new BadRequestException(
-          "Set CHANGEPAY_DEFAULT_CUSTOMER_PHONE for local food ordering",
-        );
+      const namespace = this.tenantContext.getTenantId();
+      const user = await this.data.findUserById(namespace, userId);
+      if (!user) {
+        const phone = toE164Mobile(fallbackPhone);
+        if (phone) {
+          return { phone, profileName: localName || DEFAULT_DISPLAY_NAME };
+        }
+        throw new HttpException(USER_MESSAGES.USER_ACCOUNT_NOT_FOUND, HttpStatus.NOT_FOUND);
       }
-      return { phone, profileName: localName || "Student" };
+      const directory = await this.data.findDirectoryById(namespace, user.directoryId);
+      if (!directory) {
+        throw new HttpException("Campus directory entry not found", HttpStatus.NOT_FOUND);
+      }
+
+      const profile = await this.data.findProfileByUserId(namespace, userId);
+      const profileName = joinFullName(profile?.firstName, profile?.lastName) || directory.fullName || DEFAULT_DISPLAY_NAME;
+
+      if (directory.mobile) {
+        const phone = toE164Mobile(directory.mobile);
+        if (phone) {
+          return { phone, profileName };
+        }
+        throw new HttpException("Campus mobile number is invalid for food ordering", HttpStatus.BAD_REQUEST);
+      }
+
+      const fallback = toE164Mobile(fallbackPhone);
+      if (fallback) {
+        return { phone: fallback, profileName };
+      }
+      throw new HttpException("Add a mobile number to your campus profile before ordering food", HttpStatus.BAD_REQUEST);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.getFoodCustomerContact userId=${userId}`, "Could not load your contact details");
     }
-
-    const namespace = this.tenantContext.getTenantId();
-    const user = await this.data.findUserById(namespace, userId);
-    if (!user) {
-      const phone = toE164(fallbackPhone);
-      if (phone) {
-        return { phone, profileName: localName || "Student" };
-      }
-      throw new NotFoundException("User account not found");
-    }
-    const directory = await this.data.findDirectoryById(namespace, user.directoryId);
-    if (!directory) {
-      throw new NotFoundException("Campus directory entry not found");
-    }
-
-    const profile = await this.data.findProfileByUserId(namespace, userId);
-    const profileName =
-      [profile?.firstName, profile?.lastName].filter(Boolean).join(" ").trim() ||
-      directory.fullName ||
-      "Student";
-
-    if (directory.mobile) {
-      const phone = toE164(directory.mobile);
-      if (phone) {
-        return { phone, profileName };
-      }
-      throw new BadRequestException("Campus mobile number is invalid for food ordering");
-    }
-
-    const fallback = toE164(fallbackPhone);
-    if (fallback) {
-      return { phone: fallback, profileName };
-    }
-    throw new BadRequestException(
-      "Add a mobile number to your campus profile before ordering food",
-    );
   }
 
-  async updateTheme(userId: string, theme: string): Promise<{ theme: string }> {
-    const valid = ["dark", "light", "system"];
-    if (!valid.includes(theme)) {
-      throw new BadRequestException("Invalid theme option. Allowed values: dark, light, system");
-    }
-    const namespace = this.tenantContext.getTenantId();
-    const user = await this.data.findUserById(namespace, userId);
-    if (!user) {
-      // Graceful fallback for synthetic or mock accounts
+  async updateTheme(userId: string, theme: string): Promise<ThemeResDto> {
+    try {
+      this.logger.debug(`User ${userId} is updating the theme to ${theme}`);
+      if (!(THEME_OPTIONS as readonly string[]).includes(theme)) {
+        throw new HttpException(
+          `Invalid theme option. Allowed values: ${THEME_OPTIONS.join(", ")}`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      const namespace = this.tenantContext.getTenantId();
+      const user = await this.data.findUserById(namespace, userId);
+      if (!user) {
+        this.logger.debug(`User ${userId} has no campus account; theme ${theme} is not persisted`);
+        return { theme };
+      }
+      user.theme = theme;
+      await this.data.saveUser(namespace, user);
       return { theme };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.updateTheme userId=${userId}`, "Could not update the theme");
     }
-    user.theme = theme;
-    await this.data.saveUser(namespace, user);
-    return { theme };
   }
 
   /**
@@ -931,82 +1056,86 @@ export class UserService {
    * Institutional records (outpass, directory history, admin/security/financial data) are retained.
    */
   async requestAccountDeletion(userId: string, dto: DeleteAccountReqDto): Promise<DeleteAccountResDto> {
-    if (!dto.confirmed) {
-      throw new BadRequestException("Confirm permanent deletion to continue");
-    }
-    if (!(ACCOUNT_DELETION_REASONS as readonly string[]).includes(dto.reason)) {
-      throw new BadRequestException("Invalid deletion reason");
-    }
-    if (dto.reason === "others" && !dto.reasonDetail?.trim()) {
-      throw new BadRequestException("Please write your reason");
-    }
-
-    const namespace = this.tenantContext.getTenantId();
-    const audit = getAuditContext();
-    const actorId = audit.userId ?? userId;
-
-    const user = await this.data.findUserById(namespace, userId);
-    if (!user) {
-      throw new NotFoundException("Account not found");
-    }
-
-    const directory = await this.data.findDirectoryById(namespace, user.directoryId);
-    const deletedAt = new Date();
-
-    await this.data.transaction(namespace, async (repo) => {
-      const current = await repo.findUserById(userId);
-      if (!current) {
-        throw new NotFoundException("Account not found");
+    try {
+      this.logger.debug(`User ${userId} is requesting account deletion: ${JSON.stringify(redactSecrets(dto))}`);
+      if (!dto.confirmed) {
+        throw new HttpException("Confirm permanent deletion to continue", HttpStatus.BAD_REQUEST);
+      }
+      if (!(ACCOUNT_DELETION_REASONS as readonly string[]).includes(dto.reason)) {
+        throw new HttpException("Invalid deletion reason", HttpStatus.BAD_REQUEST);
+      }
+      if (dto.reason === ACCOUNT_DELETION_OTHER_REASON && !dto.reasonDetail?.trim()) {
+        throw new HttpException("Please write your reason", HttpStatus.BAD_REQUEST);
       }
 
-      current.status = AccountStatus.DISABLED;
-      current.deletionReason = dto.reason as AccountDeletionReason;
-      current.deletionReasonDetail =
-        dto.reason === "others" ? dto.reasonDetail?.trim().slice(0, 500) ?? null : dto.reasonDetail?.trim()?.slice(0, 500) ?? null;
-      current.updatedBy = actorId;
-      current.deletedBy = actorId;
-      await repo.saveUser(current);
-      await repo.softDeleteUserAccount(current);
+      const namespace = this.tenantContext.getTenantId();
+      const audit = getAuditContext();
+      const actorId = audit.userId ?? userId;
 
-      const profile = await repo.findProfileByUserId(userId);
-      if (profile) {
-        profile.updatedBy = actorId;
-        profile.deletedBy = actorId;
-        await repo.saveProfile(profile);
-        await repo.softDeleteProfile(profile);
+      const user = await this.data.findUserById(namespace, userId);
+      if (!user) {
+        throw new HttpException(USER_MESSAGES.ACCOUNT_NOT_FOUND, HttpStatus.NOT_FOUND);
       }
+
+      const directory = await this.data.findDirectoryById(namespace, user.directoryId);
+      const deletedAt = new Date();
+
+      await this.data.transaction(namespace, async (repo) => {
+        const current = await repo.findUserById(userId);
+        if (!current) {
+          throw new HttpException(USER_MESSAGES.ACCOUNT_NOT_FOUND, HttpStatus.NOT_FOUND);
+        }
+
+        current.status = AccountStatus.DISABLED;
+        current.deletionReason = dto.reason as AccountDeletionReason;
+        current.deletionReasonDetail = dto.reasonDetail?.trim().slice(0, DELETION_REASON_DETAIL_MAX_LENGTH) ?? null;
+        current.updatedBy = actorId;
+        current.deletedBy = actorId;
+        await repo.saveUser(current);
+        await repo.softDeleteUserAccount(current);
+
+        const profile = await repo.findProfileByUserId(userId);
+        if (profile) {
+          profile.updatedBy = actorId;
+          profile.deletedBy = actorId;
+          await repo.saveProfile(profile);
+          await repo.softDeleteProfile(profile);
+        }
+
+        if (directory) {
+          const dir = await repo.findDirectoryById(directory.id);
+          if (dir) {
+            dir.status = DirectoryStatus.DISABLED;
+            dir.updatedBy = actorId;
+            await repo.saveDirectory(dir);
+          }
+        }
+
+        try {
+          await repo.softDeleteDeviceTokensForUser(userId);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "unknown";
+          this.logger.warn(`Could not soft-delete device tokens for ${userId}: ${message}`);
+        }
+      });
 
       if (directory) {
-        const dir = await repo.findDirectoryById(directory.id);
-        if (dir) {
-          dir.status = DirectoryStatus.DISABLED;
-          dir.updatedBy = actorId;
-          await repo.saveDirectory(dir);
-        }
+        await this.removeGlobalLogin(namespace, directory.id);
       }
 
-      try {
-        await repo.softDeleteDeviceTokensForUser(userId);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "unknown";
-        this.logger.warn(`Could not soft-delete device tokens for ${userId}: ${message}`);
-      }
-    });
+      const hardDeleteAfter = new Date(deletedAt.getTime() + ACCOUNT_DELETION_GRACE_DAYS * MS_PER_DAY);
+      this.logger.log(
+        `Account deletion scheduled for user ${userId} on ${namespace}; hard delete after ${hardDeleteAfter.toISOString()}`,
+      );
 
-    if (directory) {
-      await this.removeGlobalLogin(namespace, directory.id);
+      return {
+        scheduled: true,
+        hardDeleteAfter: hardDeleteAfter.toISOString(),
+        gracePeriodDays: ACCOUNT_DELETION_GRACE_DAYS,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.requestAccountDeletion userId=${userId}`, "Could not delete your account");
     }
-
-    const hardDeleteAfter = new Date(deletedAt.getTime() + ACCOUNT_DELETION_GRACE_DAYS * 24 * 60 * 60 * 1000);
-    this.logger.log(
-      `Account deletion scheduled for user ${userId} on ${namespace}; hard delete after ${hardDeleteAfter.toISOString()}`,
-    );
-
-    return {
-      scheduled: true,
-      hardDeleteAfter: hardDeleteAfter.toISOString(),
-      gracePeriodDays: ACCOUNT_DELETION_GRACE_DAYS,
-    };
   }
 
   /**
@@ -1014,40 +1143,51 @@ export class UserService {
    * Never deletes outpass, payments, disciplinary, or college directory identity rows.
    */
   async purgeExpiredDeletedAccounts(): Promise<number> {
-    const database = this.config.get<{ namespaces: string[] }>("database");
-    const namespaces = (database?.namespaces ?? []).filter((ns) => ns !== GLOBAL_NAMESPACE);
-    const cutoff = new Date(Date.now() - ACCOUNT_DELETION_GRACE_DAYS * 24 * 60 * 60 * 1000);
-    let purged = 0;
+    try {
+      this.logger.debug("Purging accounts past the deletion grace period");
+      const database = this.config.get<TenantNamespacesConfig>("database");
+      const namespaces = (database?.namespaces ?? []).filter((ns) => ns !== GLOBAL_NAMESPACE);
+      const cutoff = new Date(Date.now() - ACCOUNT_DELETION_GRACE_DAYS * MS_PER_DAY);
+      let purged = 0;
 
-    for (const namespace of namespaces) {
-      let due: UserAccount[] = [];
-      try {
-        due = await this.data.findUsersDueForHardDelete(namespace, cutoff);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "unknown";
-        this.logger.warn(`Purge scan failed for ${namespace}: ${message}`);
-        continue;
-      }
-
-      for (const row of due) {
+      // Each campus is a separate database, and each account is purged on its own so one failure does not block the rest.
+      for (const namespace of namespaces) {
+        let due: UserAccount[] = [];
         try {
-          if (row.directoryId) {
-            await this.removeGlobalLogin(namespace, row.directoryId);
-          }
-          await this.data.hardDeleteAccountCascade(namespace, row.id);
-          purged += 1;
-          this.logger.log(`Hard-deleted account ${row.id} on ${namespace}`);
+          due = await this.data.findUsersDueForHardDelete(namespace, cutoff);
         } catch (error) {
           const message = error instanceof Error ? error.message : "unknown";
-          this.logger.error(`Hard-delete failed for ${row.id} on ${namespace}: ${message}`);
+          this.logger.warn(`Purge scan failed for ${namespace}: ${message}`);
+          continue;
+        }
+
+        for (const row of due) {
+          try {
+            if (row.directoryId) {
+              await this.removeGlobalLogin(namespace, row.directoryId);
+            }
+            await this.data.hardDeleteAccountCascade(namespace, row.id);
+            purged += 1;
+            this.logger.log(`Hard-deleted account ${row.id} on ${namespace}`);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "unknown";
+            this.logger.error(`Hard-delete failed for ${row.id} on ${namespace}: ${message}`);
+          }
         }
       }
-    }
 
-    return purged;
+      return purged;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.purgeExpiredDeletedAccounts", "Could not purge deleted accounts");
+    }
   }
 
   async findUserIdsByRoles(namespace: string, roles: DirectoryRole[]): Promise<string[]> {
-    return this.data.findUserIdsByRoles(namespace, roles);
+    try {
+      this.logger.debug(`Loading user ids with roles ${roles.join(",")} on ${namespace}`);
+      return await this.data.findUserIdsByRoles(namespace, roles);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.findUserIdsByRoles namespace=${namespace}`, "Could not load the users");
+    }
   }
 }

@@ -3,8 +3,3 @@ export enum BookingStatus {
   CANCELLED = "CANCELLED",
   COMPLETED = "COMPLETED",
 }
-
-export enum PlayerRole {
-  HOST = "HOST",
-  PLAYER = "PLAYER",
-}

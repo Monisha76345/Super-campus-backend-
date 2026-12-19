@@ -1,4 +1,5 @@
 import { EntityManager } from "typeorm";
+import { ADMIN_OUTPASS_LIST_LIMIT } from "../constants/outpass.constants";
 import { OutpassRequest } from "../entity/outpass.model";
 
 export class OutpassRepository {
@@ -19,7 +20,7 @@ export class OutpassRepository {
     });
   }
 
-  findAll(limit = 100): Promise<OutpassRequest[]> {
+  findAll(limit = ADMIN_OUTPASS_LIST_LIMIT): Promise<OutpassRequest[]> {
     return this.manager.getRepository(OutpassRequest).find({
       order: { createdAt: "DESC" },
       take: limit,

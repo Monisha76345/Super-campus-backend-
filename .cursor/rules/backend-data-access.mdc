@@ -1,0 +1,66 @@
+---
+description: DataServices, repositories, entities, transactions, soft delete, and async ordering in the backend
+globs: src/**/repository/*.ts,src/**/entity/*.ts,src/**/service/*.ts,src/**/*.module.ts,src/core/database/**/*.ts,src/core/models/**/*.ts
+alwaysApply: false
+---
+
+# Data access
+
+## DataService and repositories
+
+One repository per module (or per entity family) in `repository/`, taking the tenant `EntityManager`:
+
+```ts
+export class OutpassRepository {
+  constructor(private readonly manager: EntityManager) {}
+
+  findPendingByStudent(studentId: string): Promise<OutpassRequest[]> {
+    return this.manager.getRepository(OutpassRequest).find({
+      where: { studentId, status: OutpassStatus.PENDING },
+      order: { createdAt: "DESC" },
+    });
+  }
+}
+```
+
+```ts
+@Injectable()
+export class OutpassDataService {
+  constructor(private readonly dbClient: DbClientService) {}
+
+  private async repo(namespace: string, manager?: EntityManager): Promise<OutpassRepository> {
+    return new OutpassRepository(manager ?? (await this.dbClient.getEntityManager(namespace)));
+  }
+}
+```
+
+- Only the DataService creates repositories. Services never touch `EntityManager`, `getRepository`, or `DbClientService`.
+- Put non-trivial queries (query builders, joins, aggregates) in named repository methods.
+- Never export a DataService or repository from a module.
+
+## Transactions
+
+- Transactions start in the **Service**. The DataService exposes a method that runs `manager.transaction(async (tx) => ...)` on the campus `EntityManager` and builds repositories from `tx`.
+- DataService methods that may run inside a caller's transaction take an optional last parameter `manager?: EntityManager`.
+- Other modules' tables: call their service and pass `manager`. Never `tx.getRepository(OtherModuleEntity)`.
+
+## Entities
+
+- Files `entity/<name>.model.ts`. Extend the base in `src/core/models/base.model.ts` that matches the **real** table columns (full audit + soft delete vs legacy created/updated only). Never redeclare base columns, never add columns that the database does not have.
+- Services stamp `createdBy` on insert, `updatedBy` on update, and `deletedBy` + `updatedBy` before `softRemove` / `softDelete`, using `getAuditContext().userId`.
+- Declare uniqueness and indexes on the entity (`@Index('uq_…', { unique: true })`, `@Index('ix_…', ['colA', 'colB'])`) whenever the schema needs them. Pair every change with a migration (see `database-changes-and-migrations.mdc`).
+- Deletes are soft when the table has `deletedAt`. Normal finds exclude soft-deleted rows; use `withDeleted` only for restore flows. Tables without `deletedAt` use a status flag and filter it out of GET/list queries.
+
+## Async ordering
+
+- Database calls whose order or failure matters run in sequence with `await`, never `Promise.all`. Never put a database call inside a loop; see `backend-no-queries-in-loops.mdc` and use a batch save, `IN` query, or `UPDATE ... CASE` instead.
+
+```ts
+// BAD
+await Promise.all(players.map((p) => repo.save(p)));
+for (const player of players) {
+  await repo.save(player);
+}
+// GOOD
+await repo.saveMany(players);
+```

@@ -1,11 +1,9 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
   HttpCode,
-  HttpException,
   HttpStatus,
   Param,
   Post,
@@ -16,14 +14,13 @@ import {
   UseInterceptors,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
-import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiSecurity, ApiTags } from "@nestjs/swagger";
+import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiResponse, ApiSecurity, ApiTags } from "@nestjs/swagger";
 import { Response } from "express";
 import { Readable } from "stream";
 import { BufferedFile } from "src/common/s3-client/file.model";
-import { S3ClientService } from "src/common/s3-client/s3-client.service";
 import { JwtAuthGuard } from "src/core/auth/guards/jwt-auth.guard";
+import { API_ERROR_DESCRIPTIONS } from "src/core/common/constants/api-docs.constants";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
-import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { UploadDocumentReqDto } from "src/modules/document/dto/request/upload-document.req.dto";
 import { DocumentUploaderService } from "../services/document-uploader.service";
 import { Public } from "src/core/common/decorators/public.decorator";
@@ -34,11 +31,7 @@ import { Public } from "src/core/common/decorators/public.decorator";
 @Controller("document-uploader")
 @UseGuards(JwtAuthGuard)
 export class DocumentUploaderController {
-  constructor(
-    private readonly documentUploaderService: DocumentUploaderService,
-    private readonly tenantContext: TenantContextService,
-    private readonly storage: S3ClientService,
-  ) {}
+  constructor(private readonly documentUploaderService: DocumentUploaderService) {}
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -46,6 +39,9 @@ export class DocumentUploaderController {
   @ApiConsumes("multipart/form-data")
   @ApiBody({ type: UploadDocumentReqDto })
   @ApiOperation({ summary: "Upload a document to MinIO and store its record" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "The file is missing, or entityType and entityId were not sent" })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async upload(
     @UploadedFile() file: BufferedFile,
     @Body("entityType") entityType: string,
@@ -57,86 +53,52 @@ export class DocumentUploaderController {
     @Query("refType") qRefType: string,
     @Query("refId") qRefId: string,
   ) {
-    const et = entityType || qEntityType;
-    const ei = entityId || qEntityId;
-    const rt = refType || qRefType;
-    const ri = refId || qRefId;
-    if (!file) {
-      throw new BadRequestException("File is required");
-    }
-    if (!et || !ei) {
-      throw new BadRequestException("entityType and entityId are required");
-    }
-    const result = await this.documentUploaderService.uploadFile(this.tenantContext.getTenantId(), file, {
-      entityType: et,
-      entityId: ei,
-      refType: rt || "other",
-      refId: ri || "1",
-    });
+    const result = await this.documentUploaderService.uploadFromRequest(
+      file,
+      { entityType, entityId, refType, refId },
+      { entityType: qEntityType, entityId: qEntityId, refType: qRefType, refId: qRefId },
+    );
     return ApiResponseDto.success(result, "Document uploaded successfully");
   }
 
   @Get("get-all-files")
   @ApiOperation({ summary: "List files for an entity" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "entityType and entityId were not sent" })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async getAll(
     @Query("entityType") entityType: string,
     @Query("entityId") entityId: string,
     @Query("refType") refType?: string,
     @Query("refId") refId?: string,
   ) {
-    if (!entityType || !entityId) {
-      throw new BadRequestException("entityType and entityId are required");
-    }
-    const result = await this.documentUploaderService.getDocuments(this.tenantContext.getTenantId(), {
-      entityType,
-      entityId,
-      refType,
-      refId,
-    });
+    const result = await this.documentUploaderService.getDocuments({ entityType, entityId, refType, refId });
     return ApiResponseDto.success(result, "Success");
   }
 
   @Public()
   @Get("preview")
   @ApiOperation({ summary: "Preview a document by storage key" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "The key query parameter was not sent" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "No stored file exists for this key, or it is empty" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async preview(@Query("key") key: string, @Query("type") type: string, @Query("ext") ext: string, @Res() res: Response) {
-    if (!key) {
-      throw new BadRequestException("key is required");
+    const preview = await this.documentUploaderService.getPreview(key, type, ext);
+    res.set(preview.headers);
+    if (preview.body instanceof Readable) {
+      preview.body.pipe(res);
+      return;
     }
-    try {
-      const metaData = await this.storage.getMetaData(key);
-      const data = await this.storage.downloadFile(key);
-      let mime = metaData.mimetype || "application/octet-stream";
-      if (type === "video" || ext === ".mp4" || key.endsWith(".mp4")) {
-        mime = "video/mp4";
-      }
-      res.set({
-        "Content-Type": mime,
-        "Content-Disposition": `inline; filename="${metaData.filename || "file"}"`,
-        "Accept-Ranges": "bytes",
-      });
-      if (data.Body instanceof Readable) {
-        data.Body.pipe(res);
-        return;
-      }
-      if (data.Body && typeof (data.Body as { transformToByteArray?: () => Promise<Uint8Array> }).transformToByteArray === "function") {
-        const bytes = await (data.Body as { transformToByteArray: () => Promise<Uint8Array> }).transformToByteArray();
-        res.send(Buffer.from(bytes));
-        return;
-      }
-      throw new HttpException("Document body is empty", HttpStatus.NOT_FOUND);
-    } catch (err) {
-      if (err instanceof HttpException) {
-        throw err;
-      }
-      throw new HttpException("Document not found", HttpStatus.NOT_FOUND);
-    }
+    res.send(preview.body);
   }
 
   @Delete(":id")
   @ApiOperation({ summary: "Soft-delete a document and remove the stored file" })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "No document exists with this id" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async delete(@Param("id") id: string) {
-    const result = await this.documentUploaderService.deleteDocument(this.tenantContext.getTenantId(), id);
+    const result = await this.documentUploaderService.deleteDocument(id);
     return ApiResponseDto.success(result, "Deleted successfully");
   }
 }

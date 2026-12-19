@@ -1,11 +1,39 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { Readable } from "stream";
 import { BufferedFile } from "src/common/s3-client/file.model";
 import { S3ClientService } from "src/common/s3-client/s3-client.service";
 import { getAuditContext } from "src/core/audit/audit-context";
+import { rethrowServiceError } from "src/core/common/http/service-error";
+import { TenantContextService } from "src/core/tenant/tenant-context.service";
+import { DocumentMetaInfo } from "src/common/document-uploader/models/documentmetainfo.model";
 import { DocumentRefType } from "src/modules/document/entity/enums/document-ref-type.enum";
 import { DocumentStatus } from "src/modules/document/entity/enums/document-status.enum";
 import { DocumentType } from "src/modules/document/entity/enums/document-type.enum";
 import { DocumentDataService } from "src/modules/document/service/document-data.service";
+import {
+  DEFAULT_DOCUMENT_REF_ID,
+  DEFAULT_DOCUMENT_REF_TYPE,
+  DOCUMENT_DEFAULT_FILENAME,
+  DOCUMENT_GENERIC_MIME_TYPE,
+  DOCUMENT_IMAGE_MIME_PREFIX,
+  DOCUMENT_MIME_TYPE_MAX_LENGTH,
+  DOCUMENT_NAME_MAX_LENGTH,
+  DOCUMENT_NAME_PREFIX_LENGTH,
+  DOCUMENT_SAFE_NAME_MAX_LENGTH,
+  DOCUMENT_UNSAFE_NAME_CHARACTERS,
+  DOCUMENT_UPLOADER_MESSAGES,
+  VIDEO_FILE_EXTENSION,
+  VIDEO_MIME_TYPE,
+  VIDEO_PREVIEW_TYPE,
+} from "../constants/document-uploader.constants";
+import {
+  ByteArrayBody,
+  DeletedDocument,
+  DocumentPreview,
+  DocumentTargetFields,
+  DocumentUploadMeta,
+  UploadedDocument,
+} from "../types/document-uploader.types";
 
 @Injectable()
 export class DocumentUploaderService {
@@ -14,98 +42,219 @@ export class DocumentUploaderService {
   constructor(
     private readonly storage: S3ClientService,
     private readonly documents: DocumentDataService,
+    private readonly tenantContext: TenantContextService,
   ) {}
 
-  async uploadFile(
-    namespace: string,
-    file: BufferedFile,
-    meta: { entityType: string; entityId: string; refType: string; refId: string },
-  ) {
+  async uploadFromRequest(
+    file: BufferedFile | undefined,
+    bodyFields: DocumentTargetFields,
+    queryFields: DocumentTargetFields,
+  ): Promise<UploadedDocument> {
     const audit = getAuditContext();
-    const savedMeta = await this.documents.saveMeta(namespace, {
-      entityType: meta.entityType,
-      entityId: meta.entityId,
-      refType: meta.refType,
-      refId: meta.refId,
-      userId: audit.userId ?? null,
-      createdBy: audit.userId ?? null,
-      updatedBy: audit.userId ?? null,
-    });
-    const key = savedMeta.id;
-
     try {
-      await this.storage.uploadBuffer(key, file.buffer, {
-        "Content-Type": file.mimetype,
-        "x-amz-meta-filename": (file.originalname ?? "").replace(/[^a-zA-Z0-9.]/g, ""),
-        "x-amz-meta-mimetype": file.mimetype,
-        "x-amz-meta-entityid": meta.entityId,
-        "x-amz-meta-entitytype": meta.entityType,
-        "x-amz-meta-refid": meta.refId,
-        "x-amz-meta-reftype": meta.refType,
-        "x-amz-meta-id": key,
+      this.logger.debug(
+        `User ${audit.userId ?? "anonymous"} is uploading a document body=${JSON.stringify(bodyFields)} query=${JSON.stringify(queryFields)} fileName=${file?.originalname ?? "none"}`,
+      );
+      const entityType = bodyFields.entityType || queryFields.entityType;
+      const entityId = bodyFields.entityId || queryFields.entityId;
+      const refType = bodyFields.refType || queryFields.refType;
+      const refId = bodyFields.refId || queryFields.refId;
+      if (!file) {
+        throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.FILE_REQUIRED, HttpStatus.BAD_REQUEST);
+      }
+      if (!entityType || !entityId) {
+        throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.ENTITY_REQUIRED, HttpStatus.BAD_REQUEST);
+      }
+      return await this.uploadFile(this.tenantContext.getTenantId(), file, {
+        entityType,
+        entityId,
+        refType: refType || DEFAULT_DOCUMENT_REF_TYPE,
+        refId: refId || DEFAULT_DOCUMENT_REF_ID,
       });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `DocumentUploaderService.uploadFromRequest userId=${audit.userId ?? "anonymous"}`,
+        "Could not upload the document",
+      );
+    }
+  }
 
-      const refType = this.toRefType(meta.refType);
-      const doc = await this.documents.saveDocument(namespace, {
-        name: this.uniqueName(file.originalname, key),
+  async uploadFile(namespace: string, file: BufferedFile, meta: DocumentUploadMeta): Promise<UploadedDocument> {
+    const audit = getAuditContext();
+    try {
+      this.logger.debug(
+        `User ${audit.userId ?? "anonymous"} is storing a file namespace=${namespace} meta=${JSON.stringify(meta)} fileName=${file.originalname}`,
+      );
+      const savedMeta = await this.documents.saveMeta(namespace, {
+        entityType: meta.entityType,
+        entityId: meta.entityId,
+        refType: meta.refType,
         refId: meta.refId,
-        refType,
-        type: file.mimetype.startsWith("image/") ? DocumentType.IMAGE : DocumentType.FILE,
-        mimeType: file.mimetype.slice(0, 127),
-        location: key,
-        contentId: meta.entityId,
-        url: key,
-        status: DocumentStatus.ACTIVE,
+        userId: audit.userId ?? null,
         createdBy: audit.userId ?? null,
         updatedBy: audit.userId ?? null,
       });
+      const key = savedMeta.id;
 
-      return {
-        key,
-        fileName: file.originalname,
-        url: key,
-        documentId: doc.id,
-      };
-    } catch (err) {
-      this.logger.error(`Upload failed for ${key}: ${(err as Error).message}`, (err as Error).stack);
-      await this.documents.removeMeta(namespace, key);
-      throw err;
-    }
-  }
+      try {
+        await this.storage.uploadBuffer(key, file.buffer, {
+          "Content-Type": file.mimetype,
+          "x-amz-meta-filename": (file.originalname ?? "").replace(DOCUMENT_UNSAFE_NAME_CHARACTERS, ""),
+          "x-amz-meta-mimetype": file.mimetype,
+          "x-amz-meta-entityid": meta.entityId,
+          "x-amz-meta-entitytype": meta.entityType,
+          "x-amz-meta-refid": meta.refId,
+          "x-amz-meta-reftype": meta.refType,
+          "x-amz-meta-id": key,
+        });
 
-  async getDocuments(
-    namespace: string,
-    criteria: { entityType: string; entityId: string; refType?: string; refId?: string },
-  ) {
-    return this.documents.findMeta(namespace, {
-      entityType: criteria.entityType,
-      entityId: criteria.entityId,
-      ...(criteria.refType ? { refType: criteria.refType } : {}),
-      ...(criteria.refId ? { refId: criteria.refId } : {}),
-    });
-  }
+        const refType = this.toRefType(meta.refType);
+        const doc = await this.documents.saveDocument(namespace, {
+          name: this.uniqueName(file.originalname, key),
+          refId: meta.refId,
+          refType,
+          type: file.mimetype.startsWith(DOCUMENT_IMAGE_MIME_PREFIX) ? DocumentType.IMAGE : DocumentType.FILE,
+          mimeType: file.mimetype.slice(0, DOCUMENT_MIME_TYPE_MAX_LENGTH),
+          location: key,
+          contentId: meta.entityId,
+          url: key,
+          status: DocumentStatus.ACTIVE,
+          createdBy: audit.userId ?? null,
+          updatedBy: audit.userId ?? null,
+        });
 
-  async deleteDocument(namespace: string, key: string) {
-    const doc = await this.documents.findMetaById(namespace, key);
-    if (!doc) {
-      throw new HttpException("Document not found", HttpStatus.NOT_FOUND);
-    }
-    const audit = getAuditContext();
-    if (audit.userId) {
-      doc.deletedBy = audit.userId;
-      doc.updatedBy = audit.userId;
-    }
-    await this.storage.delete(key);
-    await this.documents.softRemoveMeta(namespace, doc);
-    const record = await this.documents.findDocumentByLocation(namespace, key);
-    if (record) {
-      if (audit.userId) {
-        record.deletedBy = audit.userId;
-        record.updatedBy = audit.userId;
+        return {
+          key,
+          fileName: file.originalname,
+          url: key,
+          documentId: doc.id,
+        };
+      } catch (err) {
+        this.logger.error(`Upload failed for ${key}: ${(err as Error).message}`, (err as Error).stack);
+        await this.documents.removeMeta(namespace, key);
+        throw err;
       }
-      await this.documents.softRemoveDocument(namespace, record);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `DocumentUploaderService.uploadFile namespace=${namespace} entityType=${meta.entityType} entityId=${meta.entityId}`,
+        "Could not upload the document",
+      );
     }
-    return { message: "Deleted successfully" };
+  }
+
+  async getDocuments(criteria: DocumentTargetFields): Promise<DocumentMetaInfo[]> {
+    try {
+      this.logger.debug(`Listing documents query=${JSON.stringify(criteria)}`);
+      if (!criteria.entityType || !criteria.entityId) {
+        throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.ENTITY_REQUIRED, HttpStatus.BAD_REQUEST);
+      }
+      const namespace = this.tenantContext.getTenantId();
+      return await this.documents.findMeta(namespace, {
+        entityType: criteria.entityType,
+        entityId: criteria.entityId,
+        ...(criteria.refType ? { refType: criteria.refType } : {}),
+        ...(criteria.refId ? { refId: criteria.refId } : {}),
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `DocumentUploaderService.getDocuments entityType=${criteria.entityType} entityId=${criteria.entityId}`,
+        "Could not load the documents",
+      );
+    }
+  }
+
+  async deleteDocument(key: string): Promise<DeletedDocument> {
+    const audit = getAuditContext();
+    try {
+      this.logger.debug(`User ${audit.userId ?? "anonymous"} is deleting document key=${key}`);
+      const namespace = this.tenantContext.getTenantId();
+      const doc = await this.documents.findMetaById(namespace, key);
+      if (!doc) {
+        throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.DOCUMENT_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      if (audit.userId) {
+        doc.deletedBy = audit.userId;
+        doc.updatedBy = audit.userId;
+      }
+      await this.storage.delete(key);
+      await this.documents.softRemoveMeta(namespace, doc);
+      const record = await this.documents.findDocumentByLocation(namespace, key);
+      if (record) {
+        if (audit.userId) {
+          record.deletedBy = audit.userId;
+          record.updatedBy = audit.userId;
+        }
+        await this.documents.softRemoveDocument(namespace, record);
+      }
+      return { message: DOCUMENT_UPLOADER_MESSAGES.DELETED };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `DocumentUploaderService.deleteDocument key=${key} userId=${audit.userId ?? "anonymous"}`,
+        "Could not delete the document",
+      );
+    }
+  }
+
+  async getPreview(key: string | undefined, type?: string, ext?: string): Promise<DocumentPreview> {
+    try {
+      this.logger.debug(`Loading document preview key=${key ?? "none"} type=${type ?? "none"} ext=${ext ?? "none"}`);
+      if (!key) {
+        throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.KEY_REQUIRED, HttpStatus.BAD_REQUEST);
+      }
+      return await this.loadPreview(key, type, ext);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `DocumentUploaderService.getPreview key=${key}`, "Could not load the document preview");
+    }
+  }
+
+  private async loadPreview(key: string, type?: string, ext?: string): Promise<DocumentPreview> {
+    try {
+      this.logger.debug(`Reading stored file for preview key=${key}`);
+      const metaData = await this.storage.getMetaData(key);
+      const data = await this.storage.downloadFile(key);
+      let mime = metaData.mimetype || DOCUMENT_GENERIC_MIME_TYPE;
+      if (type === VIDEO_PREVIEW_TYPE || ext === VIDEO_FILE_EXTENSION || key.endsWith(VIDEO_FILE_EXTENSION)) {
+        mime = VIDEO_MIME_TYPE;
+      }
+      const headers = {
+        "Content-Type": mime,
+        "Content-Disposition": `inline; filename="${metaData.filename || DOCUMENT_DEFAULT_FILENAME}"`,
+        "Accept-Ranges": "bytes",
+      };
+      if (data.Body instanceof Readable) {
+        return { headers, body: data.Body };
+      }
+      if (data.Body && typeof (data.Body as Partial<ByteArrayBody>).transformToByteArray === "function") {
+        const bytes = await (data.Body as ByteArrayBody).transformToByteArray();
+        return { headers, body: Buffer.from(bytes) };
+      }
+      throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.DOCUMENT_BODY_EMPTY, HttpStatus.NOT_FOUND);
+    } catch (error) {
+      rethrowServiceError(
+        this.toPreviewError(error, key),
+        this.logger,
+        `DocumentUploaderService.loadPreview key=${key}`,
+        "Could not load the document preview",
+      );
+    }
+  }
+
+  /** Storage failures while previewing surface to the client as a missing document, not a server error. */
+  private toPreviewError(error: unknown, key: string): unknown {
+    if (error instanceof HttpException && error.getStatus() !== HttpStatus.INTERNAL_SERVER_ERROR) {
+      return error;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    this.logger.warn(`Preview unavailable for key=${key}: ${message}`);
+    return new HttpException(DOCUMENT_UPLOADER_MESSAGES.DOCUMENT_NOT_FOUND, HttpStatus.NOT_FOUND);
   }
 
   private toRefType(value: string): DocumentRefType {
@@ -114,7 +263,9 @@ export class DocumentUploaderService {
   }
 
   private uniqueName(originalName: string, key: string): string {
-    const safe = (originalName || "file").replace(/[^a-zA-Z0-9.]/g, "").slice(0, 60);
-    return `${key.slice(0, 8)}-${safe}`.slice(0, 100);
+    const safe = (originalName || DOCUMENT_DEFAULT_FILENAME)
+      .replace(DOCUMENT_UNSAFE_NAME_CHARACTERS, "")
+      .slice(0, DOCUMENT_SAFE_NAME_MAX_LENGTH);
+    return `${key.slice(0, DOCUMENT_NAME_PREFIX_LENGTH)}-${safe}`.slice(0, DOCUMENT_NAME_MAX_LENGTH);
   }
 }

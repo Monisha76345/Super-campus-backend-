@@ -1,14 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { IsBoolean, IsIn, IsNotEmpty, IsOptional, IsString, MaxLength, ValidateIf } from "class-validator";
-
-export const ACCOUNT_DELETION_REASONS = [
-  "service_unavailable",
-  "dont_like_app",
-  "bad_experience",
-  "others",
-] as const;
-
-export type AccountDeletionReason = (typeof ACCOUNT_DELETION_REASONS)[number];
+import {
+  ACCOUNT_DELETION_OTHER_REASON,
+  ACCOUNT_DELETION_REASONS,
+  DELETION_REASON_DETAIL_MAX_LENGTH,
+} from "../../constants/user.constants";
+import type { AccountDeletionReason } from "../../types/user.types";
 
 export class DeleteAccountReqDto {
   @ApiProperty({
@@ -16,19 +13,23 @@ export class DeleteAccountReqDto {
     enum: ACCOUNT_DELETION_REASONS,
     example: "others",
   })
-  @IsString()
-  @IsNotEmpty()
-  @IsIn([...ACCOUNT_DELETION_REASONS])
+  @IsString({ message: "reason must be text" })
+  @IsNotEmpty({ message: "reason is required" })
+  @IsIn([...ACCOUNT_DELETION_REASONS], {
+    message: `reason must be one of: ${ACCOUNT_DELETION_REASONS.join(", ")}`,
+  })
   reason: AccountDeletionReason;
 
   @ApiPropertyOptional({
     description: "Required when reason is others",
     example: "Moving to another campus app",
   })
-  @ValidateIf((body: DeleteAccountReqDto) => body.reason === "others")
-  @IsString()
+  @ValidateIf((body: DeleteAccountReqDto) => body.reason === ACCOUNT_DELETION_OTHER_REASON)
+  @IsString({ message: "reasonDetail must be text" })
   @IsNotEmpty({ message: "Please write your reason" })
-  @MaxLength(500)
+  @MaxLength(DELETION_REASON_DETAIL_MAX_LENGTH, {
+    message: `reasonDetail must be at most ${DELETION_REASON_DETAIL_MAX_LENGTH} characters`,
+  })
   @IsOptional()
   reasonDetail?: string;
 
@@ -36,6 +37,6 @@ export class DeleteAccountReqDto {
     description: "User must confirm permanent deletion",
     example: true,
   })
-  @IsBoolean()
+  @IsBoolean({ message: "confirmed must be true or false" })
   confirmed: boolean;
 }

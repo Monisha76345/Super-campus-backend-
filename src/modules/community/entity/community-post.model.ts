@@ -1,27 +1,8 @@
 import { Column, Entity, PrimaryColumn } from "typeorm";
 import { BaseCamelCase } from "src/core/models/base.model";
-
-export interface PostCommentItem {
-  id: string;
-  authorId: string;
-  authorName: string;
-  authorRole: string;
-  authorAvatar: string | null;
-  content: string;
-  createdAt: string;
-}
-
-export enum PostVisibility {
-  ONLY_ME = "ONLY_ME",
-  CAMPUS = "CAMPUS",
-  PUBLIC = "PUBLIC",
-}
-
-export enum PostStatus {
-  PENDING_APPROVAL = "PENDING_APPROVAL",
-  APPROVED = "APPROVED",
-  REJECTED = "REJECTED",
-}
+import type { PostCommentItem } from "../types/community.types";
+import { PostStatus } from "./enums/post-status.enum";
+import { PostVisibility } from "./enums/post-visibility.enum";
 
 @Entity({ name: "community_posts" })
 export class CommunityPost extends BaseCamelCase {

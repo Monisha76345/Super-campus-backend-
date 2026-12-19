@@ -6,36 +6,38 @@ import { ProjectStatus } from "../../entity/enums/project-status.enum";
 export class ProjectQueryDto {
   @ApiPropertyOptional({ enum: ProjectStatus, description: "Filter by status (OPEN, ACTIVE, COMPLETED, ARCHIVED)" })
   @IsOptional()
-  @IsEnum(ProjectStatus)
+  @IsEnum(ProjectStatus, { message: "status must be OPEN, ACTIVE, COMPLETED, or ARCHIVED" })
   status?: ProjectStatus;
 
   @ApiPropertyOptional({ enum: ProjectCategory, description: "Filter by category" })
   @IsOptional()
-  @IsEnum(ProjectCategory)
+  @IsEnum(ProjectCategory, {
+    message: "category must be Academic, Hackathon, Startup, Research, Social impact, or Open source",
+  })
   category?: ProjectCategory;
 
   @ApiPropertyOptional({ description: "Search query for title, description, or skills" })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "search must be text" })
   search?: string;
 
   @ApiPropertyOptional({ description: "Show only projects created by logged-in user" })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "mine must be text" })
   mine?: string;
 
   @ApiPropertyOptional({ description: "Filter by project domain (e.g. AI/ML, Web, Mobile, IoT, Cloud, Blockchain)" })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "domain must be text" })
   domain?: string;
 
   @ApiPropertyOptional({ description: "Filter by support offered (e.g. HIRE_STUDENTS, HIRE_MENTOR)" })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "supportOffered must be text" })
   supportOffered?: string;
 
   @ApiPropertyOptional({ description: "Filter by support required (e.g. COLLEGE_FUNDING, CROWDFUNDING)" })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "supportRequired must be text" })
   supportRequired?: string;
 }

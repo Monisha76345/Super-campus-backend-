@@ -5,8 +5,7 @@ import { ProjectSupport } from "../entity/project-support.model";
 import { ProjectMedia } from "../entity/project-media.model";
 import { ProjectContribution } from "../entity/project-contribution.model";
 import { ProjectApplication } from "../entity/project-application.model";
-import { ProjectStatus } from "../entity/enums/project-status.enum";
-import { ProjectCategory } from "../entity/enums/project-category.enum";
+import { CampusDirectoryProfile, ProjectListFilters } from "../types/project.types";
 
 export class ProjectRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -37,15 +36,15 @@ export class ProjectRepository {
     });
   }
 
-  async findAll(options?: {
-    status?: ProjectStatus;
-    category?: ProjectCategory;
-    search?: string;
-    creatorId?: string;
-    domain?: string;
-    supportOffered?: string;
-    supportRequired?: string;
-  }): Promise<Project[]> {
+  async findDirectoryProfile(userId?: string, email?: string): Promise<CampusDirectoryProfile | null> {
+    const rows: CampusDirectoryProfile[] = await this.manager.query(
+      "SELECT fullName, usn, role, department, batch FROM campus_directory WHERE (userId = ? AND ? != '') OR (collegeEmail = ? AND ? != '') LIMIT 1",
+      [userId || "", userId || "", email || "", email || ""],
+    );
+    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  }
+
+  async findAll(options?: ProjectListFilters): Promise<Project[]> {
     const qb = this.manager
       .getRepository(Project)
       .createQueryBuilder("project")
