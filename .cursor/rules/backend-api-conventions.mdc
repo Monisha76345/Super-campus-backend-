@@ -11,12 +11,39 @@ alwaysApply: false
 Every endpoint returns `ApiResponseDto` from `src/core/common/dto/api-response.dto.ts`:
 
 ```json
-{ "success": true, "message": "Success", "data": {}, "errorCode": null }
+{ "success": true, "message": "Success", "data": {}, "errorCode": null, "metadata": { "pagination": null } }
 ```
 
 - Controllers: `return ApiResponseDto.success(result, "Outpass created");`
-- Errors: services throw `HttpException`; Nest returns its status and `message`, which the mobile `api-client` reads. Do not build error envelopes in controllers.
-- Lists with paging: the service returns `{ data, meta }` with `meta = PaginationMetaDto.from(totalItems, currentPage, itemsPerPage, itemCount)`. Query params `page` (default 1, min 1) and `limit` (default 20, min 1, max 100). Do not add paging to endpoints that return a full list today without updating the mobile app.
+- Errors: services throw `HttpException`; `GlobalExceptionFilter` returns `{ "success": false, "message", "data", "errorCode", "metadata" }` (validation failures put each message in `data.details`). Do not build error envelopes in controllers.
+
+## Pagination
+
+- Query: `@Query() query: PaginationQueryDto` (`page` default 1, min 1; `limit` default 20, min 1, max 100). A list with filters uses a query DTO that `extends PaginationQueryDto`.
+- Repository: one `findAndCount` / `getManyAndCount` with `skip`/`take` from `toPageWindow(query)`. Always add a unique tie-breaker (`id`) to the order. Never load everything and slice in memory.
+- Service: returns `PaginatedResult<XResDto>` built with `paginated(items, { page: query.page, limit: query.limit, total })` from `src/core/common/http/paginated.ts`.
+- Controller: returns `Promise<ApiResponseDto<XResDto[]>>` via `ApiResponseDto.success(result, "...")`, which puts the items in `data` (a plain array) and the page info in `metadata.pagination`:
+
+```json
+{ "success": true, "message": "Projects retrieved", "data": [ ... ], "errorCode": null,
+  "metadata": { "pagination": { "page": 1, "limit": 20, "total": 57, "totalPages": 3, "hasNextPage": true, "hasPreviousPage": false } } }
+```
+
+- Swagger: `@ApiResponse({ status: HttpStatus.OK, type: [XResDto] })`. No `*-page.res.dto.ts` wrapper classes.
+- Do not add paging to an endpoint that returns a full list today without updating the mobile app.
+
+```ts
+// Service
+async list(query: ProjectQueryDto): Promise<PaginatedResult<ProjectResDto>> {
+  try {
+    this.logger.debug(`Listing projects on ${namespace} with query ${JSON.stringify(query)}`);
+    const [rows, total] = await this.dataService.findProjectsPage(namespace, query, toPageWindow(query));
+    return paginated(rows.map(ProjectMapper.toResponse), { page: query.page, limit: query.limit, total });
+  } catch (error) {
+    rethrowServiceError(error, this.logger, "ProjectService.list", "Could not load projects");
+  }
+}
+```
 
 ## Controllers
 

@@ -21,9 +21,11 @@ import { BufferedFile } from "src/common/s3-client/file.model";
 import { JwtAuthGuard } from "src/core/auth/guards/jwt-auth.guard";
 import { API_ERROR_DESCRIPTIONS } from "src/core/common/constants/api-docs.constants";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { DocumentListQueryDto } from "src/modules/document/dto/request/document-list-query.req.dto";
 import { UploadDocumentReqDto } from "src/modules/document/dto/request/upload-document.req.dto";
 import { DocumentUploaderService } from "../services/document-uploader.service";
 import { Public } from "src/core/common/decorators/public.decorator";
+import { DocumentMetaResDto } from "src/modules/document/dto/response/document-meta.res.dto";
 
 @ApiTags("Document Uploader")
 @ApiBearerAuth()
@@ -62,17 +64,16 @@ export class DocumentUploaderController {
   }
 
   @Get("get-all-files")
-  @ApiOperation({ summary: "List files for an entity" })
-  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "entityType and entityId were not sent" })
+  @ApiOperation({ summary: "List files for an entity, one page at a time (newest first)" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Files retrieved; pagination is in metadata.pagination", type: [DocumentMetaResDto] })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: "entityType and entityId were not sent, or page / limit is not a valid number",
+  })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
-  async getAll(
-    @Query("entityType") entityType: string,
-    @Query("entityId") entityId: string,
-    @Query("refType") refType?: string,
-    @Query("refId") refId?: string,
-  ) {
-    const result = await this.documentUploaderService.getDocuments({ entityType, entityId, refType, refId });
+  async getAll(@Query() query: DocumentListQueryDto): Promise<ApiResponseDto<DocumentMetaResDto[]>> {
+    const result = await this.documentUploaderService.getDocuments(query);
     return ApiResponseDto.success(result, "Success");
   }
 

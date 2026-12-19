@@ -1,7 +1,5 @@
-import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
 import { DirectoryRole } from "src/modules/user/entity/enums/directory-role.enum";
-import { UserProfile } from "src/modules/user/entity/profile.model";
-import { UserAccount } from "src/modules/user/entity/user.model";
+import type { DirectoryPersonSummary } from "src/modules/user/types/user-directory.types";
 import type { CreateClubAchievementDto } from "../dto/request/create-club.req.dto";
 import { CampusConnection } from "../entity/campus-connection.model";
 import { CampusClub } from "../entity/campus-club.model";
@@ -30,10 +28,11 @@ export interface ClubAchievementItem {
 
 export type ClubSeed = Omit<CampusClub, "overview" | "achievementsData" | "createdAt" | "updatedAt">;
 
+/** A campus member with a linked directory row. */
 export interface MemberRecord {
-  user: UserAccount;
-  directory: CampusDirectory;
-  profile: UserProfile | null;
+  userId: string;
+  directory: DirectoryPersonSummary;
+  photoKey: string | null;
 }
 
 export interface ConnectionMemberRecord extends MemberRecord {
@@ -60,7 +59,7 @@ export interface MemberSearchOptions {
 export interface MemberSearchFilter {
   role?: DirectoryRole;
   batch?: string;
-  searchPattern?: string;
+  query?: string;
 }
 
 export interface ConnectionLookup {

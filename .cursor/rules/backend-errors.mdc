@@ -28,7 +28,9 @@ async getById(userId: string, outpassId: string): Promise<OutpassResDto> {
 - `rethrowServiceError` passes through `HttpException` and TypeORM `QueryFailedError`. Anything else is logged with its stack and becomes a 500 with your message, which the mobile app shows to the user.
 - The fallback message is "Could not <verb> <thing>" from the user's point of view: "Could not create the post", "Could not load your bookings". Not "Error", "Something failed", or internal names.
 - The context argument is `'ClassName.method'`, optionally followed by ids.
-- Controllers never catch. Nest returns the `HttpException` status and `message` to the client; the mobile `api-client` shows that `message`, so it must be user-readable.
+- Controllers never catch. `GlobalExceptionFilter` (`src/core/common/http/global-exception.filter.ts`) turns every error into `ApiResponseDto.error(message, errorCode, data)`, maps duplicate-key `QueryFailedError` to 409, hides internal details on 500, and logs with the correlation id. The mobile `api-client` shows `message`, so it must be user-readable.
+- Every request carries `x-correlation-id` (`CorrelationIdMiddleware`); `CorrelationLogger` prefixes every log line with it and `RequestLoggingInterceptor` logs method, path, status, duration, user, and campus. Do not add per-controller request logging.
+- Never use `console.log` / `console.error`; use `Logger`.
 - Never swallow errors (`catch {}` or returning `null` to hide a failure).
 - Log context as ids (`userId`, `namespace`, entity id). Never log tokens, passwords, OTPs, or unredacted request bodies.
 - Use `Logger` from `@nestjs/common` with `ClassName.name`. Levels: `error` failures, `warn` recoverable issues, `log` business events, `debug` activity / flow.

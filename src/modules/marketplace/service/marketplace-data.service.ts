@@ -1,10 +1,11 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import { PageWindow } from "src/core/common/types/pagination.types";
 import { DbClientService } from "src/core/database/db-client.service";
 import { MarketplaceItem } from "../entity/marketplace-item.model";
 import { MarketplaceItemLike } from "../entity/marketplace-like.model";
 import { MarketplaceRepository } from "../repository/marketplace.repository";
-import { MarketplaceListFilters } from "../types/marketplace.types";
+import { MarketplaceListFilters, MarketplaceTransaction } from "../types/marketplace.types";
 
 @Injectable()
 export class MarketplaceDataService {
@@ -25,6 +26,31 @@ export class MarketplaceDataService {
         "Could not connect to the campus database",
       );
     }
+  }
+
+  async transaction<T>(namespace: string, work: (tx: MarketplaceTransaction) => Promise<T>): Promise<T> {
+    try {
+      this.logger.debug(`Starting marketplace transaction namespace=${namespace}`);
+      const manager = await this.dbClient.getEntityManager(namespace);
+      return await manager.transaction((txManager) => work(this.toTransaction(new MarketplaceRepository(txManager))));
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceDataService.transaction namespace=${namespace}`,
+        "Could not save the listing changes",
+      );
+    }
+  }
+
+  private toTransaction(repository: MarketplaceRepository): MarketplaceTransaction {
+    return {
+      findLike: (itemId, userId) => repository.findLike(itemId, userId),
+      saveLike: (like) => repository.saveLike(like),
+      deleteLike: (likeId) => repository.deleteLike(likeId),
+      adjustLikeCount: (itemId, delta) => repository.adjustLikeCount(itemId, delta),
+      softDeleteItem: (itemId, actorId) => repository.softDelete(itemId, actorId),
+    };
   }
 
   async save(namespace: string, row: MarketplaceItem): Promise<MarketplaceItem> {
@@ -55,53 +81,47 @@ export class MarketplaceDataService {
     }
   }
 
-  async findAll(namespace: string, options?: MarketplaceListFilters): Promise<MarketplaceItem[]> {
+  async findPage(
+    namespace: string,
+    options: MarketplaceListFilters,
+    window: PageWindow,
+  ): Promise<[MarketplaceItem[], number]> {
     try {
-      this.logger.debug(`Listing marketplace items namespace=${namespace} filters=${JSON.stringify(options ?? {})}`);
-      return await (await this.repo(namespace)).findAll(options);
+      this.logger.debug(
+        `Listing marketplace items page namespace=${namespace} filters=${JSON.stringify(options)} skip=${window.skip} take=${window.take}`,
+      );
+      return await (await this.repo(namespace)).findPage(options, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `MarketplaceDataService.findAll namespace=${namespace}`, "Could not load the listings");
+      rethrowServiceError(error, this.logger, `MarketplaceDataService.findPage namespace=${namespace}`, "Could not load the listings");
     }
   }
 
-  async findMyItems(namespace: string, sellerId: string): Promise<MarketplaceItem[]> {
+  async findMyItemsPage(namespace: string, sellerId: string, window: PageWindow): Promise<[MarketplaceItem[], number]> {
     try {
-      this.logger.debug(`Listing marketplace items for seller ${sellerId} namespace=${namespace}`);
-      return await (await this.repo(namespace)).findMyItems(sellerId);
+      this.logger.debug(
+        `Listing marketplace items page for seller ${sellerId} namespace=${namespace} skip=${window.skip} take=${window.take}`,
+      );
+      return await (await this.repo(namespace)).findMyItemsPage(sellerId, window);
     } catch (error) {
       rethrowServiceError(
         error,
         this.logger,
-        `MarketplaceDataService.findMyItems namespace=${namespace} sellerId=${sellerId}`,
+        `MarketplaceDataService.findMyItemsPage namespace=${namespace} sellerId=${sellerId}`,
         "Could not load your listings",
       );
     }
   }
 
-  async findPending(namespace: string): Promise<MarketplaceItem[]> {
+  async findPendingPage(namespace: string, window: PageWindow): Promise<[MarketplaceItem[], number]> {
     try {
-      this.logger.debug(`Listing pending marketplace items namespace=${namespace}`);
-      return await (await this.repo(namespace)).findPending();
+      this.logger.debug(`Listing pending marketplace items page namespace=${namespace} skip=${window.skip} take=${window.take}`);
+      return await (await this.repo(namespace)).findPendingPage(window);
     } catch (error) {
       rethrowServiceError(
         error,
         this.logger,
-        `MarketplaceDataService.findPending namespace=${namespace}`,
+        `MarketplaceDataService.findPendingPage namespace=${namespace}`,
         "Could not load the review queue",
-      );
-    }
-  }
-
-  async softDelete(namespace: string, id: string, actorId: string): Promise<void> {
-    try {
-      this.logger.debug(`Soft deleting marketplace item ${id} by user ${actorId} namespace=${namespace}`);
-      return await (await this.repo(namespace)).softDelete(id, actorId);
-    } catch (error) {
-      rethrowServiceError(
-        error,
-        this.logger,
-        `MarketplaceDataService.softDelete namespace=${namespace} itemId=${id} userId=${actorId}`,
-        "Could not delete the listing",
       );
     }
   }
@@ -120,34 +140,6 @@ export class MarketplaceDataService {
     }
   }
 
-  async saveLike(namespace: string, like: MarketplaceItemLike): Promise<MarketplaceItemLike> {
-    try {
-      this.logger.debug(`Saving like on item ${like.itemId} by user ${like.userId} namespace=${namespace}`);
-      return await (await this.repo(namespace)).saveLike(like);
-    } catch (error) {
-      rethrowServiceError(
-        error,
-        this.logger,
-        `MarketplaceDataService.saveLike namespace=${namespace} itemId=${like.itemId} userId=${like.userId}`,
-        "Could not like the listing",
-      );
-    }
-  }
-
-  async deleteLike(namespace: string, id: string): Promise<void> {
-    try {
-      this.logger.debug(`Deleting like ${id} namespace=${namespace}`);
-      return await (await this.repo(namespace)).deleteLike(id);
-    } catch (error) {
-      rethrowServiceError(
-        error,
-        this.logger,
-        `MarketplaceDataService.deleteLike namespace=${namespace} likeId=${id}`,
-        "Could not unlike the listing",
-      );
-    }
-  }
-
   async getUserLikedItemIds(namespace: string, userId: string, itemIds: string[]): Promise<Set<string>> {
     try {
       this.logger.debug(`Loading likes by user ${userId} across ${itemIds.length} items namespace=${namespace}`);
@@ -158,20 +150,6 @@ export class MarketplaceDataService {
         this.logger,
         `MarketplaceDataService.getUserLikedItemIds namespace=${namespace} userId=${userId}`,
         "Could not load your likes",
-      );
-    }
-  }
-
-  async adjustLikeCount(namespace: string, itemId: string, delta: number): Promise<number> {
-    try {
-      this.logger.debug(`Adjusting like count of item ${itemId} by ${delta} namespace=${namespace}`);
-      return await (await this.repo(namespace)).adjustLikeCount(itemId, delta);
-    } catch (error) {
-      rethrowServiceError(
-        error,
-        this.logger,
-        `MarketplaceDataService.adjustLikeCount namespace=${namespace} itemId=${itemId}`,
-        "Could not update the like count",
       );
     }
   }

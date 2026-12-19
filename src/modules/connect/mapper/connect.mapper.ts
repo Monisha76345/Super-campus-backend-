@@ -59,7 +59,6 @@ export class ConnectMapper {
       status: event.status,
       formattedDate: formatEventDate(event.startsAt),
       formattedTime: `${formatEventTime(event.startsAt)} - ${formatEventTime(event.endsAt)}`,
-      createdBy: event.createdBy,
     };
   }
 
@@ -205,15 +204,15 @@ export class ConnectMapper {
     connectionStatus: MemberConnectionStatus,
     connectionId?: string | null,
   ): ConnectMemberResDto {
-    const { user, directory, profile } = record;
+    const { userId, directory, photoKey } = record;
     return {
-      userId: user.id,
+      userId,
       fullName: directory.fullName,
       role: directory.role,
       batch: formatBatchLabel(directory.batch),
       department: directory.department,
       initials: buildInitials(directory.fullName),
-      photoKey: profile?.photoKey ?? null,
+      photoKey: photoKey ?? null,
       usn: directory.usn ?? null,
       program: directory.program ?? DEFAULT_PROGRAM,
       email: directory.collegeEmail || null,
@@ -224,10 +223,10 @@ export class ConnectMapper {
   }
 
   static toIncomingRequestResponse(record: ConnectionMemberRecord): IncomingConnectionResDto {
-    const { connection, user, directory, profile } = record;
+    const { connection, userId, directory, photoKey } = record;
     return {
       connectionId: connection.id,
-      requesterUserId: user.id,
+      requesterUserId: userId,
       fullName: directory.fullName,
       role: directory.role,
       department: directory.department,
@@ -235,7 +234,7 @@ export class ConnectMapper {
       program: directory.program ?? DEFAULT_PROGRAM,
       initials: buildInitials(directory.fullName),
       handle: buildMemberHandle(directory),
-      photoKey: profile?.photoKey ?? null,
+      photoKey: photoKey ?? null,
       createdAt: connection.createdAt ? new Date(connection.createdAt).toISOString() : new Date().toISOString(),
     };
   }

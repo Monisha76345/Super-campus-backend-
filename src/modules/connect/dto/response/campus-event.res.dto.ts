@@ -43,7 +43,4 @@ export class CampusEventResDto {
 
   @ApiProperty()
   formattedTime: string;
-
-  @ApiProperty()
-  createdBy: string;
 }

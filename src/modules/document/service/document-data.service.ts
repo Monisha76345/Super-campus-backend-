@@ -1,10 +1,11 @@
 import { Injectable, Logger } from "@nestjs/common";
-import { FindOptionsWhere } from "typeorm";
 import { DbClientService } from "src/core/database/db-client.service";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import type { PageWindow } from "src/core/common/types/pagination.types";
 import { DocumentMetaInfo } from "src/common/document-uploader/models/documentmetainfo.model";
 import { Document } from "../entity/document.model";
 import { DocumentRepository } from "../repository/document.repository";
+import type { DocumentMetaCriteria } from "../types/document.types";
 
 @Injectable()
 export class DocumentDataService {
@@ -22,21 +23,27 @@ export class DocumentDataService {
     }
   }
 
-  async saveMeta(namespace: string, meta: Partial<DocumentMetaInfo>): Promise<DocumentMetaInfo> {
+  async saveMeta(namespace: string, meta: DocumentMetaInfo): Promise<DocumentMetaInfo> {
     try {
-      this.logger.debug(`Saving document metadata ${meta.id ?? "(new)"} in namespace ${namespace}`);
+      this.logger.debug(`Saving document metadata for ${meta.entityType}/${meta.entityId} in namespace ${namespace}`);
       return await (await this.repo(namespace)).saveMeta(meta);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `DocumentDataService.saveMeta metaId=${meta.id ?? "new"} namespace=${namespace}`, "Could not save the document details");
+      rethrowServiceError(error, this.logger, `DocumentDataService.saveMeta entityId=${meta.entityId} namespace=${namespace}`, "Could not save the document details");
     }
   }
 
-  async findMeta(namespace: string, where: FindOptionsWhere<DocumentMetaInfo>): Promise<DocumentMetaInfo[]> {
+  async findMetaPage(
+    namespace: string,
+    criteria: DocumentMetaCriteria,
+    window: PageWindow,
+  ): Promise<[DocumentMetaInfo[], number]> {
     try {
-      this.logger.debug(`Finding document metadata where ${JSON.stringify(where)} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findMeta(where);
+      this.logger.debug(
+        `Finding document metadata for ${criteria.entityType}/${criteria.entityId} skip=${window.skip} take=${window.take} in namespace ${namespace}`,
+      );
+      return await (await this.repo(namespace)).findMetaPage(criteria, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `DocumentDataService.findMeta namespace=${namespace}`, "Could not load the documents");
+      rethrowServiceError(error, this.logger, `DocumentDataService.findMetaPage entityId=${criteria.entityId} namespace=${namespace}`, "Could not load the documents");
     }
   }
 
@@ -49,48 +56,35 @@ export class DocumentDataService {
     }
   }
 
-  async removeMeta(namespace: string, id: string): Promise<void> {
+  async softDeleteMeta(namespace: string, id: string, actorId: string | null): Promise<void> {
     try {
-      this.logger.debug(`Removing document metadata ${id} in namespace ${namespace}`);
-      await (await this.repo(namespace)).removeMeta(id);
+      this.logger.debug(`Soft deleting document metadata ${id} by ${actorId ?? "anonymous"} in namespace ${namespace}`);
+      await (await this.repo(namespace)).softDeleteMeta(id, actorId);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `DocumentDataService.removeMeta metaId=${id} namespace=${namespace}`, "Could not remove the document");
+      rethrowServiceError(error, this.logger, `DocumentDataService.softDeleteMeta metaId=${id} namespace=${namespace}`, "Could not remove the document");
     }
   }
 
-  async softRemoveMeta(namespace: string, entity: DocumentMetaInfo): Promise<void> {
+  async saveDocument(namespace: string, doc: Document): Promise<Document> {
     try {
-      this.logger.debug(`Soft removing document metadata ${entity.id} in namespace ${namespace}`);
-      await (await this.repo(namespace)).softRemoveMeta(entity);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `DocumentDataService.softRemoveMeta metaId=${entity.id} namespace=${namespace}`, "Could not remove the document");
-    }
-  }
-
-  async saveDocument(namespace: string, doc: Partial<Document>): Promise<Document> {
-    try {
-      this.logger.debug(`Saving document ${doc.id ?? "(new)"} refType=${doc.refType} refId=${doc.refId} in namespace ${namespace}`);
+      this.logger.debug(`Saving document refType=${doc.refType} refId=${doc.refId} in namespace ${namespace}`);
       return await (await this.repo(namespace)).saveDocument(doc);
     } catch (error) {
       rethrowServiceError(error, this.logger, `DocumentDataService.saveDocument refId=${doc.refId} namespace=${namespace}`, "Could not save the document");
     }
   }
 
-  async findDocumentByLocation(namespace: string, location: string): Promise<Document | null> {
+  async softDeleteDocumentsByLocation(namespace: string, location: string, actorId: string | null): Promise<void> {
     try {
-      this.logger.debug(`Loading document at location ${location} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findDocumentByLocation(location);
+      this.logger.debug(`Soft deleting documents at location ${location} by ${actorId ?? "anonymous"} in namespace ${namespace}`);
+      await (await this.repo(namespace)).softDeleteDocumentsByLocation(location, actorId);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `DocumentDataService.findDocumentByLocation location=${location} namespace=${namespace}`, "Could not load the document");
-    }
-  }
-
-  async softRemoveDocument(namespace: string, entity: Document): Promise<void> {
-    try {
-      this.logger.debug(`Soft removing document ${entity.id} in namespace ${namespace}`);
-      await (await this.repo(namespace)).softRemoveDocument(entity);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `DocumentDataService.softRemoveDocument documentId=${entity.id} namespace=${namespace}`, "Could not remove the document");
+      rethrowServiceError(
+        error,
+        this.logger,
+        `DocumentDataService.softDeleteDocumentsByLocation location=${location} namespace=${namespace}`,
+        "Could not remove the document",
+      );
     }
   }
 }

@@ -2,7 +2,10 @@ import { MobileRole } from "src/core/auth/utils/mobile-role";
 import { NamespaceDbConfig } from "src/config/database.config";
 import { ACCOUNT_DELETION_REASONS, PROFILE_LIST_FIELDS, THEME_OPTIONS } from "../constants/user.constants";
 import { CampusDirectory } from "../entity/campus-directory.model";
+import { GlobalLogin } from "../entity/global-login.model";
 import { EducationItem, ExperienceItem, SkillItem } from "../entity/profile-items";
+import { UserProfile } from "../entity/profile.model";
+import { UserAccount } from "../entity/user.model";
 
 /** Account facts the auth layer turns into a login response. Not an HTTP body. */
 export interface SessionAccount {
@@ -98,4 +101,23 @@ export interface MysqlDriverError {
 
 export interface TenantNamespacesConfig {
   namespaces: string[];
+}
+
+/** Persistence calls available inside `UserDataService.transaction`; every call shares one database transaction. */
+export interface UserTransaction {
+  findDirectoryById(id: string): Promise<CampusDirectory | null>;
+  findDirectoryByUsn(usn: string): Promise<CampusDirectory | null>;
+  findDirectoryByCollegeEmail(collegeEmail: string): Promise<CampusDirectory | null>;
+  saveDirectory(row: CampusDirectory): Promise<CampusDirectory>;
+  findUserById(id: string): Promise<UserAccount | null>;
+  findUserByDirectoryId(directoryId: string): Promise<UserAccount | null>;
+  saveUser(row: UserAccount): Promise<UserAccount>;
+  softDeleteUserAccount(user: UserAccount): Promise<void>;
+  findProfileByUserId(userId: string): Promise<UserProfile | null>;
+  saveProfile(row: UserProfile): Promise<UserProfile>;
+  softDeleteProfile(profile: UserProfile): Promise<void>;
+  findGlobalByLoginId(loginId: string): Promise<GlobalLogin | null>;
+  findGlobalByDirectory(tenantId: string, directoryId: string): Promise<GlobalLogin | null>;
+  saveGlobalLogin(row: GlobalLogin): Promise<GlobalLogin>;
+  removeGlobalLogin(id: string): Promise<void>;
 }

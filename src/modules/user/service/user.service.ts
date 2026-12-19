@@ -1,7 +1,10 @@
-import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
+import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
+import { ConfigService, ConfigType } from "@nestjs/config";
+import tenantConfig from "src/config/tenant.config";
 import { hashPassword, verifyPassword } from "src/core/auth/utils/password.util";
-import { PaginationMetaDto } from "src/core/common/dto/pagination-meta.dto";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
+import { paginated } from "src/core/common/http/paginated";
+import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { MailService } from "src/core/mail/mail.service";
@@ -23,8 +26,6 @@ import {
   ALL_TENANTS_ID,
   ALUMNI_OTP_PREFIX,
   DEFAULT_DISPLAY_NAME,
-  DEFAULT_PAGE,
-  DEFAULT_PAGE_LIMIT,
   DELETION_REASON_DETAIL_MAX_LENGTH,
   FALLBACK_TENANT_ID,
   GLOBAL_NAMESPACE,
@@ -45,7 +46,6 @@ import { ActivationTokenResDto } from "../dto/response/activation-token.res.dto"
 import { DirectoryResDto } from "../dto/response/directory.res.dto";
 import { ImportBatchResDto, ImportRowErrorResDto } from "../dto/response/import-batch.res.dto";
 import { OtpSentResDto } from "../dto/response/otp-sent.res.dto";
-import { PendingAlumniPageResDto } from "../dto/response/pending-alumni.res.dto";
 import { ThemeResDto } from "../dto/response/theme.res.dto";
 import { DeleteAccountReqDto } from "../dto/request/delete-account.req.dto";
 import { DeleteAccountResDto } from "../dto/response/delete-account.res.dto";
@@ -56,7 +56,7 @@ import { hasFileExtension, isDirectoryUnchanged } from "../helpers/directory-row
 import { normalizeMobile, toE164Mobile } from "../helpers/mobile.helper";
 import { joinFullName } from "../helpers/profile.helper";
 import { UserMapper } from "../mapper/user.mapper";
-import { UserRepository } from "../repository/user.repository";
+import { NotificationService } from "src/modules/notification/service/notification.service";
 import type { DirectoryCsvRow } from "../types/directory-import.types";
 import type {
   AccountDeletionReason,
@@ -70,8 +70,10 @@ import type {
   SessionAccount,
   StudentOutpassInfo,
   TenantNamespacesConfig,
+  UserTransaction,
 } from "../types/user.types";
 import { UserDataService } from "./user-data.service";
+import { PaginatedResult } from "src/core/common/types/pagination.types";
 
 @Injectable()
 export class UserService {
@@ -82,7 +84,9 @@ export class UserService {
     private readonly otp: OtpService,
     private readonly mail: MailService,
     private readonly config: ConfigService,
+    @Inject(tenantConfig.KEY) private readonly tenant: ConfigType<typeof tenantConfig>,
     private readonly tenantContext: TenantContextService,
+    @Inject(forwardRef(() => NotificationService)) private readonly notifications: NotificationService,
   ) {}
 
   async buildImportTemplate(): Promise<DirectoryTemplateFile> {
@@ -256,7 +260,7 @@ export class UserService {
   }
 
   private fallbackTenantId(): string {
-    return process.env.DEFAULT_TENANT_ID || FALLBACK_TENANT_ID;
+    return this.tenant.defaultTenantId || FALLBACK_TENANT_ID;
   }
 
   private resolveNamespace(): string {
@@ -273,17 +277,22 @@ export class UserService {
     }
   }
 
-  async listPendingAlumni(page = DEFAULT_PAGE, limit = DEFAULT_PAGE_LIMIT): Promise<PendingAlumniPageResDto> {
+  async listPendingAlumni(actorId: string, query: PaginationQueryDto): Promise<PaginatedResult<DirectoryResDto>> {
     try {
-      this.logger.debug(`Listing pending alumni page=${page} limit=${limit}`);
+      this.logger.debug(`User ${actorId} is listing pending alumni: ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.resolveNamespace();
-      const [rows, total] = await this.data.findPendingAlumni(namespace, page, limit);
-      return {
-        data: rows.map((row) => UserMapper.toDirectory(row)),
-        meta: PaginationMetaDto.from(total, page, limit, rows.length),
-      };
+      const [rows, total] = await this.data.findPendingAlumni(namespace, toPageWindow(query));
+      return paginated(
+        rows.map((row) => UserMapper.toDirectory(row)),
+        { page: query.page, limit: query.limit, total },
+      );
     } catch (error) {
-      rethrowServiceError(error, this.logger, `UserService.listPendingAlumni page=${page} limit=${limit}`, "Could not load pending alumni");
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.listPendingAlumni actorId=${actorId} page=${query.page} limit=${query.limit}`,
+        "Could not load pending alumni",
+      );
     }
   }
 
@@ -417,8 +426,8 @@ export class UserService {
       if (!claim) {
         throw new HttpException(USER_MESSAGES.ACTIVATION_EXPIRED, HttpStatus.UNAUTHORIZED);
       }
-      const account = await this.data.transaction(claim.tenantId, async (repo) => {
-        const directory = await repo.findDirectoryById(claim.directoryId);
+      const account = await this.data.transaction(claim.tenantId, async (tx) => {
+        const directory = await tx.findDirectoryById(claim.directoryId);
         if (!directory || directory.collegeEmail !== claim.email || directory.status !== DirectoryStatus.PENDING) {
           throw new HttpException(USER_MESSAGES.ACTIVATION_EXPIRED, HttpStatus.UNAUTHORIZED);
         }
@@ -431,11 +440,11 @@ export class UserService {
         user.status = AccountStatus.ACTIVE;
         user.changePasswordRequired = false;
         user.lastLoggedIn = new Date();
-        await repo.saveUser(user);
+        await tx.saveUser(user);
         directory.userId = user.id;
         directory.status = DirectoryStatus.ACTIVE;
         directory.updatedBy = user.id;
-        await repo.saveDirectory(directory);
+        await tx.saveDirectory(directory);
         return UserMapper.toSession(claim.tenantId, directory, user);
       });
       this.logger.log(`Activated ${account.email} on ${claim.tenantId}`);
@@ -502,12 +511,12 @@ export class UserService {
       if (!claim) {
         throw new HttpException(USER_MESSAGES.PASSWORD_RESET_EXPIRED, HttpStatus.UNAUTHORIZED);
       }
-      const account = await this.data.transaction(claim.tenantId, async (repo) => {
-        const directory = await repo.findDirectoryById(claim.directoryId);
+      const account = await this.data.transaction(claim.tenantId, async (tx) => {
+        const directory = await tx.findDirectoryById(claim.directoryId);
         if (!directory || directory.collegeEmail !== claim.email) {
           throw new HttpException(USER_MESSAGES.PASSWORD_RESET_EXPIRED, HttpStatus.UNAUTHORIZED);
         }
-        const user = await repo.findUserById(claim.userId);
+        const user = await tx.findUserById(claim.userId);
         if (!user) {
           throw new HttpException(USER_MESSAGES.USER_ACCOUNT_NOT_FOUND, HttpStatus.UNAUTHORIZED);
         }
@@ -515,7 +524,7 @@ export class UserService {
         user.changePasswordRequired = false;
         user.updatedBy = user.id;
         user.lastLoggedIn = new Date();
-        await repo.saveUser(user);
+        await tx.saveUser(user);
         return UserMapper.toSession(claim.tenantId, directory, user);
       });
       this.logger.log(`Password reset completed for ${account.email} on ${claim.tenantId}`);
@@ -552,22 +561,22 @@ export class UserService {
         throw new HttpException(USER_MESSAGES.INVALID_CODE, HttpStatus.UNAUTHORIZED);
       }
       await this.assertLoginAvailable(tenantId, directory.id, directory.usn);
-      const account = await this.data.transaction(tenantId, async (repo) => {
-        const current = await repo.findDirectoryById(directory.id);
+      const account = await this.data.transaction(tenantId, async (tx) => {
+        const current = await tx.findDirectoryById(directory.id);
         if (!current || current.role !== DirectoryRole.ALUMNI || current.status !== DirectoryStatus.ACTIVE) {
           throw new HttpException("This alumni account is not approved yet", HttpStatus.BAD_REQUEST);
         }
-        const user = (await repo.findUserByDirectoryId(current.id)) ?? UserMapper.toNewUserAccount(current.id);
+        const user = (await tx.findUserByDirectoryId(current.id)) ?? UserMapper.toNewUserAccount(current.id);
         user.loginId = current.usn;
         user.passwordHash = await hashPassword(password);
         user.changePasswordRequired = false;
         user.lastLoggedIn = new Date();
         user.status = AccountStatus.ACTIVE;
         user.updatedBy = user.id;
-        await repo.saveUser(user);
+        await tx.saveUser(user);
         current.userId = user.id;
         current.updatedBy = user.id;
-        await repo.saveDirectory(current);
+        await tx.saveDirectory(current);
         return UserMapper.toSession(tenantId, current, user);
       });
       await this.upsertGlobalLogin(tenantId, directory.id, directory.usn);
@@ -645,19 +654,19 @@ export class UserService {
   private async applyRow(namespace: string, actorId: string, row: DirectoryCsvRow): Promise<ImportRowOutcome> {
     try {
       this.logger.debug(`User ${actorId} is importing row ${row.rowNumber} (USN ${row.usn}) on ${namespace}`);
-      const outcome = await this.data.transaction(namespace, async (repo): Promise<ImportRowResult> => {
-        const byEmail = await repo.findDirectoryByCollegeEmail(row.collegeEmail);
+      const outcome = await this.data.transaction(namespace, async (tx): Promise<ImportRowResult> => {
+        const byEmail = await tx.findDirectoryByCollegeEmail(row.collegeEmail);
         if (byEmail && byEmail.usn !== row.usn) {
           throw new HttpException("College email belongs to a different USN", HttpStatus.CONFLICT);
         }
-        const existing = await repo.findDirectoryByUsn(row.usn);
+        const existing = await tx.findDirectoryByUsn(row.usn);
         if (!existing) {
           const created = UserMapper.toNewDirectory(actorId, row);
-          await repo.saveDirectory(created);
+          await tx.saveDirectory(created);
           if (created.role === DirectoryRole.ALUMNI) {
             return { kind: "created", directory: created, loginId: null, clearLogin: false };
           }
-          await this.openCollegeAccount(repo, created, row.password ?? "", actorId);
+          await this.openCollegeAccount(tx, created, row.password ?? "", actorId);
           return { kind: "created", directory: created, loginId: created.collegeEmail, clearLogin: false };
         }
         if (existing.role === DirectoryRole.ALUMNI && existing.status === DirectoryStatus.ACTIVE && row.role !== DirectoryRole.ALUMNI) {
@@ -674,13 +683,13 @@ export class UserService {
           };
         }
         UserMapper.applyDirectoryRow(existing, row, actorId);
-        await repo.saveDirectory(existing);
+        await tx.saveDirectory(existing);
         if (existing.role === DirectoryRole.ALUMNI) {
-          const user = existing.userId ? await repo.findUserByDirectoryId(existing.id) : null;
+          const user = existing.userId ? await tx.findUserByDirectoryId(existing.id) : null;
           if (user && user.loginId !== existing.usn) {
             user.status = AccountStatus.DISABLED;
             user.updatedBy = actorId;
-            await repo.saveUser(user);
+            await tx.saveUser(user);
           }
           return {
             kind: "updated",
@@ -690,7 +699,7 @@ export class UserService {
           };
         }
         if (row.password) {
-          await this.openCollegeAccount(repo, existing, row.password, actorId);
+          await this.openCollegeAccount(tx, existing, row.password, actorId);
         }
         return { kind: "updated", directory: existing, loginId: existing.collegeEmail, clearLogin: false };
       });
@@ -731,20 +740,20 @@ export class UserService {
     try {
       this.logger.debug(`Saving global login ${loginId} for directory ${directoryId} on ${tenantId}`);
       await this.assertLoginAvailable(tenantId, directoryId, loginId);
-      await this.data.transaction(GLOBAL_NAMESPACE, async (repo) => {
-        const byDirectory = await repo.findGlobalByDirectory(tenantId, directoryId);
-        const byLogin = await repo.findGlobalByLoginId(loginId);
+      await this.data.transaction(GLOBAL_NAMESPACE, async (tx) => {
+        const byDirectory = await tx.findGlobalByDirectory(tenantId, directoryId);
+        const byLogin = await tx.findGlobalByLoginId(loginId);
         if (byLogin && (byLogin.tenantId !== tenantId || byLogin.directoryId !== directoryId)) {
           throw new HttpException(USER_MESSAGES.LOGIN_TAKEN, HttpStatus.CONFLICT);
         }
         if (byDirectory) {
           if (byDirectory.loginId !== loginId) {
             byDirectory.loginId = loginId;
-            await repo.saveGlobalLogin(byDirectory);
+            await tx.saveGlobalLogin(byDirectory);
           }
           return;
         }
-        await repo.saveGlobalLogin(UserMapper.toGlobalLogin(loginId, tenantId, directoryId));
+        await tx.saveGlobalLogin(UserMapper.toGlobalLogin(loginId, tenantId, directoryId));
       });
     } catch (error) {
       rethrowServiceError(
@@ -766,7 +775,7 @@ export class UserService {
           return { tenantId: globalLogin.tenantId, directory };
         }
       }
-      const defaultTenant = this.config.get<string>("DEFAULT_TENANT_ID") || FALLBACK_TENANT_ID;
+      const defaultTenant = this.fallbackTenantId();
       const fallbackDir = await this.data.findDirectoryByCollegeEmail(defaultTenant, loginId);
       if (fallbackDir) {
         return { tenantId: defaultTenant, directory: fallbackDir };
@@ -817,7 +826,7 @@ export class UserService {
   }
 
   private async openCollegeAccount(
-    repo: UserRepository,
+    tx: UserTransaction,
     directory: CampusDirectory,
     password: string,
     actorId: string,
@@ -827,18 +836,18 @@ export class UserService {
       if (password.length < MIN_COLLEGE_PASSWORD_LENGTH) {
         throw new HttpException(USER_MESSAGES.COLLEGE_PASSWORD_REQUIRED, HttpStatus.BAD_REQUEST);
       }
-      const existingUser = directory.id ? await repo.findUserByDirectoryId(directory.id) : null;
+      const existingUser = directory.id ? await tx.findUserByDirectoryId(directory.id) : null;
       const user = existingUser ?? UserMapper.toNewUserAccount(directory.id, actorId);
       user.loginId = directory.collegeEmail;
       user.passwordHash = await hashPassword(password);
       user.status = AccountStatus.ACTIVE;
       user.changePasswordRequired = true;
       user.updatedBy = actorId;
-      await repo.saveUser(user);
+      await tx.saveUser(user);
       directory.userId = user.id;
       directory.status = DirectoryStatus.ACTIVE;
       directory.updatedBy = actorId;
-      await repo.saveDirectory(directory);
+      await tx.saveDirectory(directory);
     } catch (error) {
       rethrowServiceError(
         error,
@@ -874,10 +883,10 @@ export class UserService {
   private async removeGlobalLogin(tenantId: string, directoryId: string): Promise<void> {
     try {
       this.logger.debug(`Removing global login for directory ${directoryId} on ${tenantId}`);
-      await this.data.transaction(GLOBAL_NAMESPACE, async (repo) => {
-        const existing = await repo.findGlobalByDirectory(tenantId, directoryId);
+      await this.data.transaction(GLOBAL_NAMESPACE, async (tx) => {
+        const existing = await tx.findGlobalByDirectory(tenantId, directoryId);
         if (existing) {
-          await repo.removeGlobalLogin(existing.id);
+          await tx.removeGlobalLogin(existing.id);
         }
       });
     } catch (error) {
@@ -1080,8 +1089,8 @@ export class UserService {
       const directory = await this.data.findDirectoryById(namespace, user.directoryId);
       const deletedAt = new Date();
 
-      await this.data.transaction(namespace, async (repo) => {
-        const current = await repo.findUserById(userId);
+      await this.data.transaction(namespace, async (tx) => {
+        const current = await tx.findUserById(userId);
         if (!current) {
           throw new HttpException(USER_MESSAGES.ACCOUNT_NOT_FOUND, HttpStatus.NOT_FOUND);
         }
@@ -1091,33 +1100,34 @@ export class UserService {
         current.deletionReasonDetail = dto.reasonDetail?.trim().slice(0, DELETION_REASON_DETAIL_MAX_LENGTH) ?? null;
         current.updatedBy = actorId;
         current.deletedBy = actorId;
-        await repo.saveUser(current);
-        await repo.softDeleteUserAccount(current);
+        await tx.saveUser(current);
+        await tx.softDeleteUserAccount(current);
 
-        const profile = await repo.findProfileByUserId(userId);
+        const profile = await tx.findProfileByUserId(userId);
         if (profile) {
           profile.updatedBy = actorId;
           profile.deletedBy = actorId;
-          await repo.saveProfile(profile);
-          await repo.softDeleteProfile(profile);
+          await tx.saveProfile(profile);
+          await tx.softDeleteProfile(profile);
         }
 
         if (directory) {
-          const dir = await repo.findDirectoryById(directory.id);
+          const dir = await tx.findDirectoryById(directory.id);
           if (dir) {
             dir.status = DirectoryStatus.DISABLED;
             dir.updatedBy = actorId;
-            await repo.saveDirectory(dir);
+            await tx.saveDirectory(dir);
           }
         }
-
-        try {
-          await repo.softDeleteDeviceTokensForUser(userId);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "unknown";
-          this.logger.warn(`Could not soft-delete device tokens for ${userId}: ${message}`);
-        }
       });
+
+      try {
+        await this.notifications.softDeleteDeviceTokensForUser(namespace, userId, actorId);
+      } catch (error) {
+        // Push tokens are best-effort cleanup; the account is already disabled, so deletion still succeeds.
+        const message = error instanceof Error ? error.message : "unknown";
+        this.logger.warn(`Could not soft-delete device tokens for ${userId}: ${message}`);
+      }
 
       if (directory) {
         await this.removeGlobalLogin(namespace, directory.id);
@@ -1166,6 +1176,7 @@ export class UserService {
             if (row.directoryId) {
               await this.removeGlobalLogin(namespace, row.directoryId);
             }
+            await this.purgeNotificationsBestEffort(namespace, row.id);
             await this.data.hardDeleteAccountCascade(namespace, row.id);
             purged += 1;
             this.logger.log(`Hard-deleted account ${row.id} on ${namespace}`);
@@ -1179,6 +1190,26 @@ export class UserService {
       return purged;
     } catch (error) {
       rethrowServiceError(error, this.logger, "UserService.purgeExpiredDeletedAccounts", "Could not purge deleted accounts");
+    }
+  }
+
+  private async purgeNotificationsBestEffort(namespace: string, userId: string): Promise<void> {
+    try {
+      this.logger.debug(`Purging notification data of user ${userId} on ${namespace}`);
+      try {
+        await this.notifications.purgeForUser(namespace, userId);
+      } catch (error) {
+        // Older campus databases may not have the notification tables yet; the account purge must still run.
+        const message = error instanceof Error ? error.message : "unknown error";
+        this.logger.warn(`Skipped notification/device cleanup for user ${userId} on ${namespace}: ${message}`);
+      }
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.purgeNotificationsBestEffort namespace=${namespace} userId=${userId}`,
+        "Could not remove the account notifications",
+      );
     }
   }
 

@@ -8,10 +8,6 @@ export const PUSH_SOUND_DEFAULT = "default";
 export const PUSH_CHANNEL_ID = "campus-alerts";
 
 export const NOTIFICATION_TITLE_MAX_LENGTH = 255;
-export const INBOX_DEFAULT_LIMIT = 50;
-export const INBOX_MAX_LIMIT = 100;
-export const INBOX_DEFAULT_OFFSET = 0;
-
 export const DEVICE_TOKEN_MIN_LENGTH = 10;
 export const DEVICE_TOKEN_MAX_LENGTH = 512;
 

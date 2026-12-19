@@ -1,12 +1,17 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
+import { getAuditContext } from "src/core/audit/audit-context";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
+import { paginated } from "src/core/common/http/paginated";
+import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
 import { NotificationService } from "src/modules/notification/service/notification.service";
+import { UserDirectoryService } from "src/modules/user/service/user-directory.service";
 import {
   CONTRIBUTION_AMOUNT_INVALID_MESSAGE,
   MINE_FILTER_TRUE_VALUES,
@@ -17,25 +22,20 @@ import {
   ROLE_APPLIED_REQUIRED_MESSAGE,
   projectNotFoundMessage,
 } from "../constants/project.constants";
+import { ApplyToProjectReqDto } from "../dto/request/apply-to-project.req.dto";
 import { CreateProjectReqDto } from "../dto/request/create-project.req.dto";
+import { FundProjectReqDto } from "../dto/request/fund-project.req.dto";
 import { ProjectQueryDto } from "../dto/request/project-query.dto";
-import {
-  ProjectApplicationResDto,
-  ProjectContributionResDto,
-  ProjectFundResDto,
-  ProjectResDto,
-} from "../dto/response/project.res.dto";
+import { ProjectApplicationResDto, ProjectFundResDto, ProjectResDto } from "../dto/response/project.res.dto";
 import { ProjectStatus } from "../entity/enums/project-status.enum";
 import { Project } from "../entity/project.model";
 import { buildOrderId, buildTransactionId, resolveFundingTarget } from "../helpers/project-funding.helper";
 import { canManageProject, resolveCreatorProfile, resolveMemberIdentity } from "../helpers/project-member.helper";
 import { ProjectMapper } from "../mapper/project.mapper";
-import {
-  ApplyToProjectBody,
-  CampusDirectoryProfile,
-  FundProjectBody,
-} from "../types/project.types";
+import { CampusDirectoryProfile } from "../types/project.types";
 import { ProjectDataService } from "./project-data.service";
+import { PaginatedResult } from "src/core/common/types/pagination.types";
+import { ProjectContributionResDto } from "../dto/response/project.res.dto";
 
 @Injectable()
 export class ProjectService {
@@ -45,6 +45,7 @@ export class ProjectService {
     private readonly data: ProjectDataService,
     private readonly tenantContext: TenantContextService,
     private readonly notifications: NotificationService,
+    private readonly userDirectory: UserDirectoryService,
   ) {}
 
   async createProject(user: JwtPayload, dto: CreateProjectReqDto): Promise<ProjectResDto> {
@@ -64,19 +65,21 @@ export class ProjectService {
         actorId: user.sub,
       });
 
-      await this.data.save(namespace, project);
+      await this.data.transaction(namespace, async (tx) => {
+        await tx.saveProject(project);
 
-      if (dto.skills && dto.skills.length > 0) {
-        await this.data.saveSkills(namespace, ProjectMapper.toSkillEntities(dto.skills, childParams));
-      }
+        if (dto.skills && dto.skills.length > 0) {
+          await tx.saveSkills(ProjectMapper.toSkillEntities(dto.skills, childParams));
+        }
 
-      if (dto.supportNeeds && dto.supportNeeds.length > 0) {
-        await this.data.saveSupportNeeds(namespace, ProjectMapper.toSupportEntities(dto.supportNeeds, childParams));
-      }
+        if (dto.supportNeeds && dto.supportNeeds.length > 0) {
+          await tx.saveSupportNeeds(ProjectMapper.toSupportEntities(dto.supportNeeds, childParams));
+        }
 
-      if (dto.pdfDocument && typeof dto.pdfDocument === "object") {
-        await this.data.saveMedia(namespace, [ProjectMapper.toDocumentMediaEntity(dto.pdfDocument, childParams)]);
-      }
+        if (dto.pdfDocument && typeof dto.pdfDocument === "object") {
+          await tx.saveMedia([ProjectMapper.toDocumentMediaEntity(dto.pdfDocument, childParams)]);
+        }
+      });
 
       const fetched = await this.data.findById(namespace, projectId);
       this.logger.log(`Created project "${project.title}" (${projectId}) on campus ${namespace}`);
@@ -86,36 +89,38 @@ export class ProjectService {
     }
   }
 
-  async findAll(user: JwtPayload, query: ProjectQueryDto): Promise<ProjectResDto[]> {
+  async findAll(user: JwtPayload, query: ProjectQueryDto): Promise<PaginatedResult<ProjectResDto>> {
     try {
       this.logger.debug(`User ${user.sub} is listing projects query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
       const creatorId = query.mine && MINE_FILTER_TRUE_VALUES.includes(query.mine) ? user.sub : undefined;
 
-      const list = await this.data.findAll(namespace, {
-        status: query.status,
-        category: query.category,
-        search: query.search,
-        creatorId,
-        domain: query.domain,
-        supportOffered: query.supportOffered,
-        supportRequired: query.supportRequired,
-      });
+      const [projects, total] = await this.data.findPage(
+        namespace,
+        {
+          status: query.status,
+          category: query.category,
+          search: query.search,
+          creatorId,
+          domain: query.domain,
+          supportOffered: query.supportOffered,
+          supportRequired: query.supportRequired,
+        },
+        toPageWindow(query),
+      );
 
-      return list.map(ProjectMapper.toResponse);
+      return paginated(projects.map(ProjectMapper.toResponse), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `ProjectService.findAll userId=${user.sub}`, "Could not load the projects");
     }
   }
 
-  async findMyProjects(user: JwtPayload): Promise<ProjectResDto[]> {
+  async findMyProjects(user: JwtPayload, query: PaginationQueryDto): Promise<PaginatedResult<ProjectResDto>> {
     try {
-      this.logger.debug(`User ${user.sub} is listing their own projects`);
+      this.logger.debug(`User ${user.sub} is listing their own projects query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.data.findAll(namespace, {
-        creatorId: user.sub,
-      });
-      return list.map(ProjectMapper.toResponse);
+      const [projects, total] = await this.data.findPage(namespace, { creatorId: user.sub }, toPageWindow(query));
+      return paginated(projects.map(ProjectMapper.toResponse), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `ProjectService.findMyProjects userId=${user.sub}`, "Could not load your projects");
     }
@@ -170,14 +175,15 @@ export class ProjectService {
         throw new HttpException(PROJECT_DELETE_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
       }
 
-      await this.data.softDelete(namespace, id, user.sub);
-      this.logger.log(`Soft deleted project ${id} by user ${user.sub}`);
+      const actorId = getAuditContext().userId ?? user.sub;
+      await this.data.transaction(namespace, (tx) => tx.softDeleteProject(id, actorId));
+      this.logger.log(`Soft deleted project ${id} by user ${actorId}`);
     } catch (error) {
       rethrowServiceError(error, this.logger, `ProjectService.deleteProject projectId=${id} userId=${user.sub}`, "Could not delete the project");
     }
   }
 
-  async fundProject(user: JwtPayload, id: string, body: FundProjectBody): Promise<ProjectFundResDto> {
+  async fundProject(user: JwtPayload, id: string, body: FundProjectReqDto): Promise<ProjectFundResDto> {
     try {
       this.logger.debug(`User ${user.sub} is funding project ${id} body=${JSON.stringify(redactSecrets(body))}`);
       const namespace = this.tenantContext.getTenantId();
@@ -202,11 +208,10 @@ export class ProjectService {
         recordedAt: new Date(),
       });
 
-      await this.data.saveContribution(namespace, contrib);
-
-      project.fundingRaised = (Number(project.fundingRaised) || 0) + amount;
-      project.backersCount = (Number(project.backersCount) || 0) + 1;
-      await this.data.save(namespace, project);
+      await this.data.transaction(namespace, async (tx) => {
+        await tx.saveContribution(contrib);
+        await tx.addFunding(project.id, amount, user.sub);
+      });
 
       const refreshed = await this.data.findById(namespace, id);
       return {
@@ -218,7 +223,7 @@ export class ProjectService {
     }
   }
 
-  async applyToProject(user: JwtPayload, id: string, body: ApplyToProjectBody): Promise<ProjectApplicationResDto> {
+  async applyToProject(user: JwtPayload, id: string, body: ApplyToProjectReqDto): Promise<ProjectApplicationResDto> {
     try {
       this.logger.debug(`User ${user.sub} is applying to project ${id} body=${JSON.stringify(redactSecrets(body))}`);
       const namespace = this.tenantContext.getTenantId();
@@ -240,7 +245,7 @@ export class ProjectService {
         appliedAt: new Date(),
       });
 
-      const saved = await this.data.saveApplication(namespace, application);
+      const saved = await this.data.transaction(namespace, (tx) => tx.saveApplication(application));
 
       if (project.creatorId && project.creatorId !== user.sub) {
         void this.notifications.notify({
@@ -260,12 +265,18 @@ export class ProjectService {
     }
   }
 
-  async getApplications(user: JwtPayload, projectId: string): Promise<ProjectApplicationResDto[]> {
+  async getApplications(
+    user: JwtPayload,
+    projectId: string,
+    query: PaginationQueryDto,
+  ): Promise<PaginatedResult<ProjectApplicationResDto>> {
     try {
-      this.logger.debug(`User ${user.sub} is loading applications for project ${projectId}`);
+      this.logger.debug(
+        `User ${user.sub} is loading applications for project ${projectId} query=${JSON.stringify(redactSecrets(query))}`,
+      );
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.data.findApplications(namespace, projectId);
-      return list.map(ProjectMapper.toApplicationResponse);
+      const [applications, total] = await this.data.findApplicationsPage(namespace, projectId, toPageWindow(query));
+      return paginated(applications.map(ProjectMapper.toApplicationResponse), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(
         error,
@@ -276,12 +287,18 @@ export class ProjectService {
     }
   }
 
-  async getContributions(user: JwtPayload, projectId: string): Promise<ProjectContributionResDto[]> {
+  async getContributions(
+    user: JwtPayload,
+    projectId: string,
+    query: PaginationQueryDto,
+  ): Promise<PaginatedResult<ProjectContributionResDto>> {
     try {
-      this.logger.debug(`User ${user.sub} is loading contributions for project ${projectId}`);
+      this.logger.debug(
+        `User ${user.sub} is loading contributions for project ${projectId} query=${JSON.stringify(redactSecrets(query))}`,
+      );
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.data.findContributions(namespace, projectId);
-      return list.map(ProjectMapper.toContributionResponse);
+      const [contributions, total] = await this.data.findContributionsPage(namespace, projectId, toPageWindow(query));
+      return paginated(contributions.map(ProjectMapper.toContributionResponse), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(
         error,
@@ -309,7 +326,10 @@ export class ProjectService {
     try {
       this.logger.debug(`Resolving campus directory profile for user ${user.sub} namespace=${namespace}`);
       try {
-        return await this.data.getDirectoryForUser(namespace, user.sub, user.email);
+        return await this.userDirectory.findDirectoryForLogin(namespace, {
+          userId: user.sub || undefined,
+          collegeEmail: user.email || undefined,
+        });
       } catch (lookupError) {
         const reason = lookupError instanceof Error ? lookupError.message : String(lookupError);
         this.logger.warn(

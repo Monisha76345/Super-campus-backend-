@@ -1,4 +1,4 @@
-import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
+import type { DirectoryPersonSummary } from "src/modules/user/types/user-directory.types";
 
 export interface PostCommentItem {
   id: string;
@@ -18,7 +18,7 @@ export interface CommunityFeedFilter {
 
 export interface AuthorAccountRecord {
   loginId: string;
-  directory: CampusDirectory | null;
+  directory: DirectoryPersonSummary | null;
 }
 
 export interface AuthorDirectoryInfo {

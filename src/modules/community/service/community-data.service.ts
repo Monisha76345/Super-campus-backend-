@@ -1,9 +1,10 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import type { PageWindow } from "src/core/common/types/pagination.types";
 import { DbClientService } from "src/core/database/db-client.service";
 import { CommunityRepository } from "../repository/community.repository";
 import { CommunityPost } from "../entity/community-post.model";
-import type { AuthorAccountRecord, CommunityFeedFilter } from "../types/community.types";
+import type { CommunityFeedFilter } from "../types/community.types";
 
 @Injectable()
 export class CommunityDataService {
@@ -39,17 +40,18 @@ export class CommunityDataService {
     }
   }
 
-  async findFeedPosts(
+  async findFeedPostsPage(
     namespace: string,
-    limit: number,
-    offset: number,
     filter: CommunityFeedFilter,
-  ): Promise<CommunityPost[]> {
+    window: PageWindow,
+  ): Promise<[CommunityPost[], number]> {
     try {
-      this.logger.debug(`Loading community feed in namespace ${namespace} limit=${limit} offset=${offset} filter=${JSON.stringify(filter)}`);
-      return await (await this.repo(namespace)).findFeedPosts(namespace, limit, offset, filter);
+      this.logger.debug(
+        `Loading community feed in namespace ${namespace} (skip=${window.skip}, take=${window.take}) filter=${JSON.stringify(filter)}`,
+      );
+      return await (await this.repo(namespace)).findFeedPostsPage(namespace, filter, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `CommunityDataService.findFeedPosts namespace=${namespace}`, "Could not load the feed");
+      rethrowServiceError(error, this.logger, `CommunityDataService.findFeedPostsPage namespace=${namespace}`, "Could not load the feed");
     }
   }
 
@@ -65,21 +67,12 @@ export class CommunityDataService {
     }
   }
 
-  async softDelete(namespace: string, id: string, deletedBy: string): Promise<void> {
+  async softDelete(namespace: string, id: string, actorId: string): Promise<void> {
     try {
-      this.logger.debug(`User ${deletedBy} is soft deleting community post ${id} in namespace ${namespace}`);
-      await (await this.repo(namespace)).softDelete(id, deletedBy);
+      this.logger.debug(`User ${actorId} is soft deleting community post ${id} in namespace ${namespace}`);
+      await (await this.repo(namespace)).softDelete(id, actorId);
     } catch (error) {
       rethrowServiceError(error, this.logger, `CommunityDataService.softDelete postId=${id} namespace=${namespace}`, "Could not delete the post");
-    }
-  }
-
-  async findAuthorAccount(namespace: string, userId: string): Promise<AuthorAccountRecord | null> {
-    try {
-      this.logger.debug(`Loading author account ${userId} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findAuthorAccount(userId);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `CommunityDataService.findAuthorAccount userId=${userId} namespace=${namespace}`, "Could not load the post author");
     }
   }
 }

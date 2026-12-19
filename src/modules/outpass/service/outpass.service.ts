@@ -1,4 +1,7 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
+import { paginated } from "src/core/common/http/paginated";
+import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
@@ -8,7 +11,6 @@ import { NotificationService } from "src/modules/notification/service/notificati
 import { DirectoryRole } from "src/modules/user/entity/enums/directory-role.enum";
 import { UserService } from "src/modules/user/service/user.service";
 import {
-  ADMIN_OUTPASS_LIST_LIMIT,
   DEFAULT_STUDENT_NAME,
   OUTPASS_NOT_FOUND_MESSAGE,
   OUTPASS_NOTIFICATION_SCREEN,
@@ -27,6 +29,7 @@ import { OutpassMapper } from "../mapper/outpass.mapper";
 import { GateScanOutcome } from "../types/outpass.types";
 import { OutpassDataService } from "./outpass-data.service";
 import { SmsNotificationService } from "./sms-notification.service";
+import { PaginatedResult } from "src/core/common/types/pagination.types";
 
 @Injectable()
 export class OutpassService {
@@ -96,23 +99,23 @@ export class OutpassService {
     }
   }
 
-  async getMyRequests(userId: string): Promise<OutpassResDto[]> {
+  async getMyRequests(userId: string, query: PaginationQueryDto): Promise<PaginatedResult<OutpassResDto>> {
     try {
-      this.logger.debug(`User ${userId} is loading their outpass requests`);
+      this.logger.debug(`User ${userId} is loading their outpass requests: ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const rows = await this.data.findByStudentId(namespace, userId);
-      return rows.map(OutpassMapper.toResponse);
+      const [rows, total] = await this.data.findPageByStudentId(namespace, userId, toPageWindow(query));
+      return paginated(rows.map(OutpassMapper.toResponse), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `OutpassService.getMyRequests userId=${userId}`, "Could not load your outpass requests");
     }
   }
 
-  async getAdminRequests(): Promise<OutpassResDto[]> {
+  async getAdminRequests(query: PaginationQueryDto): Promise<PaginatedResult<OutpassResDto>> {
     try {
-      this.logger.debug("Admin is loading campus outpass requests");
+      this.logger.debug(`Admin is loading campus outpass requests: ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const rows = await this.data.findAll(namespace, ADMIN_OUTPASS_LIST_LIMIT);
-      return rows.map(OutpassMapper.toResponse);
+      const [rows, total] = await this.data.findPage(namespace, toPageWindow(query));
+      return paginated(rows.map(OutpassMapper.toResponse), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, "OutpassService.getAdminRequests", "Could not load the outpass requests");
     }
@@ -200,12 +203,17 @@ export class OutpassService {
 
       const action = body.scanType ?? this.detectScanType(row);
       const now = new Date();
-      const outcome =
-        action === GateScanType.EXIT
-          ? await this.recordExit(row, actorId, now)
-          : await this.recordEntry(row, actorId, now);
+      if (action === GateScanType.EXIT) {
+        this.recordExit(row, actorId, now);
+      } else {
+        this.recordEntry(row, actorId, now);
+      }
 
       const saved = await this.data.save(namespace, row);
+      const outcome =
+        action === GateScanType.EXIT
+          ? await this.sendExitAlert(saved, now)
+          : await this.sendEntryAlert(saved, now);
       this.logger.log(`Gate scan ${action} recorded for outpass ${saved.id}. Status: ${saved.status}. Parent SMS sent: ${outcome.smsSent}`);
 
       if (saved.status === OutpassStatus.OVERDUE) {
@@ -244,19 +252,36 @@ export class OutpassService {
     );
   }
 
-  private async recordExit(row: OutpassRequest, actorId: string, now: Date): Promise<GateScanOutcome> {
-    try {
-      this.logger.debug(`User ${actorId} is logging EXIT for outpass ${row.id}`);
-      if (row.status !== OutpassStatus.APPROVED) {
-        throw new HttpException(
-          `Cannot log EXIT: Outpass status must be 'APPROVED' (Current status: '${row.status}').`,
-          HttpStatus.BAD_REQUEST,
-        );
-      }
-      row.status = OutpassStatus.ACTIVE;
-      row.actualExitTime = now;
-      row.updatedBy = actorId;
+  private recordExit(row: OutpassRequest, actorId: string, now: Date): void {
+    this.logger.debug(`User ${actorId} is logging EXIT for outpass ${row.id}`);
+    if (row.status !== OutpassStatus.APPROVED) {
+      throw new HttpException(
+        `Cannot log EXIT: Outpass status must be 'APPROVED' (Current status: '${row.status}').`,
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    row.status = OutpassStatus.ACTIVE;
+    row.actualExitTime = now;
+    row.updatedBy = actorId;
+  }
 
+  private recordEntry(row: OutpassRequest, actorId: string, now: Date): void {
+    this.logger.debug(`User ${actorId} is logging ENTRY for outpass ${row.id}`);
+    if (row.status !== OutpassStatus.ACTIVE) {
+      throw new HttpException(
+        `Cannot log ENTRY: Outpass status must be 'ACTIVE' (Current status: '${row.status}').`,
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    const isOverdue = now > new Date(row.returnTime);
+    row.status = isOverdue ? OutpassStatus.OVERDUE : OutpassStatus.COMPLETED;
+    row.actualEntryTime = now;
+    row.updatedBy = actorId;
+  }
+
+  private async sendExitAlert(row: OutpassRequest, now: Date): Promise<GateScanOutcome> {
+    try {
+      this.logger.debug(`Sending exit alert to the parent for outpass ${row.id}`);
       if (!row.parentPhone) {
         return { smsSent: false, messageText: `Checked OUT successfully at hostel gate. (No parent phone registered)` };
       }
@@ -270,24 +295,13 @@ export class OutpassService {
       });
       return { smsSent: smsRes.success, messageText: smsRes.text };
     } catch (error) {
-      rethrowServiceError(error, this.logger, `OutpassService.recordExit outpassId=${row.id} actorId=${actorId}`, "Could not record the gate exit");
+      rethrowServiceError(error, this.logger, `OutpassService.sendExitAlert outpassId=${row.id}`, "Could not notify the parent about the gate exit");
     }
   }
 
-  private async recordEntry(row: OutpassRequest, actorId: string, now: Date): Promise<GateScanOutcome> {
+  private async sendEntryAlert(row: OutpassRequest, now: Date): Promise<GateScanOutcome> {
     try {
-      this.logger.debug(`User ${actorId} is logging ENTRY for outpass ${row.id}`);
-      if (row.status !== OutpassStatus.ACTIVE) {
-        throw new HttpException(
-          `Cannot log ENTRY: Outpass status must be 'ACTIVE' (Current status: '${row.status}').`,
-          HttpStatus.BAD_REQUEST,
-        );
-      }
-      const isOverdue = now > new Date(row.returnTime);
-      row.status = isOverdue ? OutpassStatus.OVERDUE : OutpassStatus.COMPLETED;
-      row.actualEntryTime = now;
-      row.updatedBy = actorId;
-
+      this.logger.debug(`Sending entry alert to the parent for outpass ${row.id}`);
       if (!row.parentPhone) {
         return { smsSent: false, messageText: `Checked IN safely to hostel. (No parent phone registered)` };
       }
@@ -296,11 +310,11 @@ export class OutpassService {
         studentName: row.studentName || DEFAULT_STUDENT_NAME,
         usn: row.usn,
         entryTime: now,
-        isOverdue,
+        isOverdue: row.status === OutpassStatus.OVERDUE,
       });
       return { smsSent: smsRes.success, messageText: smsRes.text };
     } catch (error) {
-      rethrowServiceError(error, this.logger, `OutpassService.recordEntry outpassId=${row.id} actorId=${actorId}`, "Could not record the gate entry");
+      rethrowServiceError(error, this.logger, `OutpassService.sendEntryAlert outpassId=${row.id}`, "Could not notify the parent about the gate entry");
     }
   }
 

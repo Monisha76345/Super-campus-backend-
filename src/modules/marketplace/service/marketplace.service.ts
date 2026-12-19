@@ -1,6 +1,10 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
+import { getAuditContext } from "src/core/audit/audit-context";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
+import { paginated } from "src/core/common/http/paginated";
+import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
@@ -30,6 +34,7 @@ import { MarketplaceItem } from "../entity/marketplace-item.model";
 import { isMarketplaceAdmin, resolveSellerName } from "../helpers/marketplace-member.helper";
 import { MarketplaceMapper } from "../mapper/marketplace.mapper";
 import { MarketplaceDataService } from "./marketplace-data.service";
+import { PaginatedResult } from "src/core/common/types/pagination.types";
 
 @Injectable()
 export class MarketplaceService {
@@ -68,44 +73,48 @@ export class MarketplaceService {
   async findAll(
     user: JwtPayload,
     query: MarketplaceQueryDto,
-  ): Promise<MarketplaceItemResDto[]> {
+  ): Promise<PaginatedResult<MarketplaceItemResDto>> {
     try {
       this.logger.debug(`User ${user.sub} is browsing marketplace listings query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const items = await this.data.findAll(namespace, {
-        status: MarketplaceStatus.APPROVED,
-        category: query.category,
-        condition: query.condition,
-        search: query.search,
-        sellerRole: query.sellerRole,
-        listingType: query.listingType,
-      });
-      return await this.toResponsesWithLikes(namespace, user.sub, items);
+      const [items, total] = await this.data.findPage(
+        namespace,
+        {
+          status: MarketplaceStatus.APPROVED,
+          category: query.category,
+          condition: query.condition,
+          search: query.search,
+          sellerRole: query.sellerRole,
+          listingType: query.listingType,
+        },
+        toPageWindow(query),
+      );
+      return paginated(await this.toResponsesWithLikes(namespace, user.sub, items), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `MarketplaceService.findAll userId=${user.sub}`, "Could not load the listings");
     }
   }
 
-  async findMyItems(user: JwtPayload): Promise<MarketplaceItemResDto[]> {
+  async findMyItems(user: JwtPayload, query: PaginationQueryDto): Promise<PaginatedResult<MarketplaceItemResDto>> {
     try {
-      this.logger.debug(`User ${user.sub} is listing their own marketplace items`);
+      this.logger.debug(`User ${user.sub} is listing their own marketplace items query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const items = await this.data.findMyItems(namespace, user.sub);
-      return await this.toResponsesWithLikes(namespace, user.sub, items);
+      const [items, total] = await this.data.findMyItemsPage(namespace, user.sub, toPageWindow(query));
+      return paginated(await this.toResponsesWithLikes(namespace, user.sub, items), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `MarketplaceService.findMyItems userId=${user.sub}`, "Could not load your listings");
     }
   }
 
-  async findPending(user: JwtPayload): Promise<MarketplaceItemResDto[]> {
+  async findPending(user: JwtPayload, query: PaginationQueryDto): Promise<PaginatedResult<MarketplaceItemResDto>> {
     try {
-      this.logger.debug(`User ${user.sub} is loading the marketplace review queue`);
+      this.logger.debug(`User ${user.sub} is loading the marketplace review queue query=${JSON.stringify(redactSecrets(query))}`);
       if (!isMarketplaceAdmin(user)) {
         throw new HttpException(REVIEW_QUEUE_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
       }
       const namespace = this.tenantContext.getTenantId();
-      const items = await this.data.findPending(namespace);
-      return await this.toResponsesWithLikes(namespace, user.sub, items);
+      const [items, total] = await this.data.findPendingPage(namespace, toPageWindow(query));
+      return paginated(await this.toResponsesWithLikes(namespace, user.sub, items), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `MarketplaceService.findPending userId=${user.sub}`, "Could not load the review queue");
     }
@@ -203,23 +212,25 @@ export class MarketplaceService {
       const namespace = this.tenantContext.getTenantId();
       await this.requireItem(namespace, itemId);
 
-      const existingLike = await this.data.findLike(namespace, itemId, user.sub);
+      return await this.data.transaction(namespace, async (tx) => {
+        const existingLike = await tx.findLike(itemId, user.sub);
 
-      if (existingLike) {
-        await this.data.deleteLike(namespace, existingLike.id);
-        const updatedCount = await this.data.adjustLikeCount(namespace, itemId, LIKE_DECREMENT);
-        return MarketplaceMapper.toLikeResponse(false, updatedCount);
-      }
+        if (existingLike) {
+          await tx.deleteLike(existingLike.id);
+          const updatedCount = await tx.adjustLikeCount(itemId, LIKE_DECREMENT);
+          return MarketplaceMapper.toLikeResponse(false, updatedCount);
+        }
 
-      const newLike = MarketplaceMapper.toLikeEntity({
-        likeId: randomUUID(),
-        campusId: namespace,
-        itemId,
-        userId: user.sub,
+        const newLike = MarketplaceMapper.toLikeEntity({
+          likeId: randomUUID(),
+          campusId: namespace,
+          itemId,
+          userId: user.sub,
+        });
+        await tx.saveLike(newLike);
+        const updatedCount = await tx.adjustLikeCount(itemId, LIKE_INCREMENT);
+        return MarketplaceMapper.toLikeResponse(true, updatedCount);
       });
-      await this.data.saveLike(namespace, newLike);
-      const updatedCount = await this.data.adjustLikeCount(namespace, itemId, LIKE_INCREMENT);
-      return MarketplaceMapper.toLikeResponse(true, updatedCount);
     } catch (error) {
       rethrowServiceError(error, this.logger, `MarketplaceService.toggleLike itemId=${itemId} userId=${user.sub}`, "Could not update your like");
     }
@@ -237,7 +248,8 @@ export class MarketplaceService {
         throw new HttpException(DELETE_LISTING_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
       }
 
-      await this.data.softDelete(namespace, id, user.sub);
+      const actorId = getAuditContext().userId ?? user.sub;
+      await this.data.transaction(namespace, (tx) => tx.softDeleteItem(id, actorId));
     } catch (error) {
       rethrowServiceError(error, this.logger, `MarketplaceService.deleteItem itemId=${id} userId=${user.sub}`, "Could not delete the listing");
     }

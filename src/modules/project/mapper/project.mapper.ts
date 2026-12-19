@@ -5,7 +5,9 @@ import {
   DEFAULT_PROJECT_DURATION,
   DEFAULT_PROJECT_LOCATION,
 } from "../constants/project.constants";
+import { ApplyToProjectReqDto } from "../dto/request/apply-to-project.req.dto";
 import { CreateProjectReqDto, ProjectSupportReqDto } from "../dto/request/create-project.req.dto";
+import { FundProjectReqDto } from "../dto/request/fund-project.req.dto";
 import {
   ProjectApplicationResDto,
   ProjectContributionResDto,
@@ -25,8 +27,6 @@ import { ProjectSkill } from "../entity/project-skill.model";
 import { ProjectSupport } from "../entity/project-support.model";
 import { Project } from "../entity/project.model";
 import {
-  ApplyToProjectBody,
-  FundProjectBody,
   ProjectApplicationEntityParams,
   ProjectChildEntityParams,
   ProjectContributionEntityParams,
@@ -186,7 +186,7 @@ export class ProjectMapper {
     return row;
   }
 
-  static toContributionEntity(body: FundProjectBody, params: ProjectContributionEntityParams): ProjectContribution {
+  static toContributionEntity(body: FundProjectReqDto, params: ProjectContributionEntityParams): ProjectContribution {
     const row = new ProjectContribution();
     row.id = params.contributionId;
     row.campusId = params.campusId;
@@ -207,7 +207,7 @@ export class ProjectMapper {
     return row;
   }
 
-  static toApplicationEntity(body: ApplyToProjectBody, params: ProjectApplicationEntityParams): ProjectApplication {
+  static toApplicationEntity(body: ApplyToProjectReqDto, params: ProjectApplicationEntityParams): ProjectApplication {
     const row = new ProjectApplication();
     row.id = params.applicationId;
     row.campusId = params.campusId;

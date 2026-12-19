@@ -1,12 +1,13 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import { PageWindow } from "src/core/common/types/pagination.types";
 import { DbClientService } from "src/core/database/db-client.service";
 import { SportsBooking } from "../entity/sports-booking.model";
 import { SportsBookingPlayer } from "../entity/sports-booking-player.model";
 import { SportsFacilityClosure } from "../entity/sports-facility-closure.model";
 import { SportsFacility } from "../entity/sports-facility.model";
 import { SportsRepository } from "../repository/sports.repository";
-import { FacilityFilters } from "../types/sports.types";
+import { ClosureFilters, FacilityFilters, SportsTransactionScope } from "../types/sports.types";
 
 @Injectable()
 export class SportsDataService {
@@ -24,6 +25,28 @@ export class SportsDataService {
     }
   }
 
+  async transaction<T>(namespace: string, work: (tx: SportsTransactionScope) => Promise<T>): Promise<T> {
+    try {
+      this.logger.debug(`Starting sports transaction on ${namespace}`);
+      const manager = await this.dbClient.getEntityManager(namespace);
+      return await manager.transaction((tx) => work(this.toTransactionScope(new SportsRepository(tx))));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `SportsDataService.transaction namespace=${namespace}`, "Could not save the changes");
+    }
+  }
+
+  private toTransactionScope(repository: SportsRepository): SportsTransactionScope {
+    return {
+      saveBooking: (booking) => repository.saveBooking(booking),
+      savePlayer: (player) => repository.savePlayer(player),
+      savePlayers: (players) => repository.savePlayers(players),
+      findPlayersByBookingId: (bookingId) => repository.findPlayersByBookingId(bookingId),
+      saveClosures: (closures) => repository.saveClosures(closures),
+      softDeleteClosuresForFacilityDate: (facilityId, closureDate, actorId) =>
+        repository.softDeleteClosuresForFacilityDate(facilityId, closureDate, actorId),
+    };
+  }
+
   // Facilities
   async findFacilities(namespace: string, options?: FacilityFilters): Promise<SportsFacility[]> {
     try {
@@ -31,6 +54,19 @@ export class SportsDataService {
       return await (await this.repo(namespace)).findFacilities(options);
     } catch (error) {
       rethrowServiceError(error, this.logger, `SportsDataService.findFacilities namespace=${namespace}`, "Could not load the sports facilities");
+    }
+  }
+
+  async findFacilitiesPage(
+    namespace: string,
+    options: FacilityFilters,
+    window: PageWindow,
+  ): Promise<[SportsFacility[], number]> {
+    try {
+      this.logger.debug(`Finding sports facilities page on ${namespace}: ${JSON.stringify({ ...options, ...window })}`);
+      return await (await this.repo(namespace)).findFacilitiesPage(options, window);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `SportsDataService.findFacilitiesPage namespace=${namespace}`, "Could not load the sports facilities");
     }
   }
 
@@ -132,21 +168,32 @@ export class SportsDataService {
     }
   }
 
-  async findBookingsByIds(namespace: string, ids: string[]): Promise<SportsBooking[]> {
+  async findBookingsPageByIds(namespace: string, ids: string[], window: PageWindow): Promise<[SportsBooking[], number]> {
     try {
-      this.logger.debug(`Finding ${ids.length} sports bookings on ${namespace}`);
-      return await (await this.repo(namespace)).findBookingsByIds(ids);
+      this.logger.debug(`Finding page of ${ids.length} sports bookings on ${namespace} (skip=${window.skip}, take=${window.take})`);
+      return await (await this.repo(namespace)).findBookingsPageByIds(ids, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `SportsDataService.findBookingsByIds count=${ids.length} namespace=${namespace}`, "Could not load the bookings");
+      rethrowServiceError(
+        error,
+        this.logger,
+        `SportsDataService.findBookingsPageByIds count=${ids.length} namespace=${namespace}`,
+        "Could not load the bookings",
+      );
     }
   }
 
-  async findOpenGames(namespace: string, bookingDate?: string): Promise<SportsBooking[]> {
+  async findOpenGamesPage(
+    namespace: string,
+    bookingDate: string | undefined,
+    window: PageWindow,
+  ): Promise<[SportsBooking[], number]> {
     try {
-      this.logger.debug(`Finding open games from ${bookingDate ?? "any date"} on ${namespace}`);
-      return await (await this.repo(namespace)).findOpenGames(bookingDate);
+      this.logger.debug(
+        `Finding open games from ${bookingDate ?? "any date"} on ${namespace} (skip=${window.skip}, take=${window.take})`,
+      );
+      return await (await this.repo(namespace)).findOpenGamesPage(bookingDate, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `SportsDataService.findOpenGames namespace=${namespace}`, "Could not load the open games");
+      rethrowServiceError(error, this.logger, `SportsDataService.findOpenGamesPage namespace=${namespace}`, "Could not load the open games");
     }
   }
 
@@ -211,29 +258,6 @@ export class SportsDataService {
     }
   }
 
-  async savePlayer(namespace: string, player: SportsBookingPlayer): Promise<SportsBookingPlayer> {
-    try {
-      this.logger.debug(`Saving player ${player.userId} for booking ${player.bookingId} on ${namespace}`);
-      return await (await this.repo(namespace)).savePlayer(player);
-    } catch (error) {
-      rethrowServiceError(
-        error,
-        this.logger,
-        `SportsDataService.savePlayer bookingId=${player.bookingId} userId=${player.userId} namespace=${namespace}`,
-        "Could not save the booking player",
-      );
-    }
-  }
-
-  async savePlayers(namespace: string, players: SportsBookingPlayer[]): Promise<SportsBookingPlayer[]> {
-    try {
-      this.logger.debug(`Saving ${players.length} booking players on ${namespace}`);
-      return await (await this.repo(namespace)).savePlayers(players);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `SportsDataService.savePlayers count=${players.length} namespace=${namespace}`, "Could not save the booking players");
-    }
-  }
-
   // Closures
   async findClosuresForFacilityDate(
     namespace: string,
@@ -253,35 +277,16 @@ export class SportsDataService {
     }
   }
 
-  async saveClosures(namespace: string, closures: SportsFacilityClosure[]): Promise<SportsFacilityClosure[]> {
+  async findClosuresPage(
+    namespace: string,
+    filters: ClosureFilters,
+    window: PageWindow,
+  ): Promise<[SportsFacilityClosure[], number]> {
     try {
-      this.logger.debug(`Saving ${closures.length} facility closures on ${namespace}`);
-      return await (await this.repo(namespace)).saveClosures(closures);
+      this.logger.debug(`Finding closures page on ${namespace}: ${JSON.stringify({ ...filters, ...window })}`);
+      return await (await this.repo(namespace)).findClosuresPage(filters, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `SportsDataService.saveClosures count=${closures.length} namespace=${namespace}`, "Could not save the court closures");
-    }
-  }
-
-  async findClosures(namespace: string, facilityId?: string, closureDate?: string): Promise<SportsFacilityClosure[]> {
-    try {
-      this.logger.debug(`Finding closures (facility=${facilityId ?? "any"}, date=${closureDate ?? "any"}) on ${namespace}`);
-      return await (await this.repo(namespace)).findClosures(facilityId, closureDate);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `SportsDataService.findClosures namespace=${namespace}`, "Could not load the court closures");
-    }
-  }
-
-  async deleteClosuresForFacilityDate(namespace: string, facilityId: string, closureDate: string): Promise<number> {
-    try {
-      this.logger.debug(`Deleting closures of facility ${facilityId} on ${closureDate} (${namespace})`);
-      return await (await this.repo(namespace)).deleteClosuresForFacilityDate(facilityId, closureDate);
-    } catch (error) {
-      rethrowServiceError(
-        error,
-        this.logger,
-        `SportsDataService.deleteClosuresForFacilityDate facilityId=${facilityId} closureDate=${closureDate} namespace=${namespace}`,
-        "Could not reopen the court bookings",
-      );
+      rethrowServiceError(error, this.logger, `SportsDataService.findClosuresPage namespace=${namespace}`, "Could not load the court closures");
     }
   }
 }

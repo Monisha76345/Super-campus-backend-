@@ -27,6 +27,7 @@ import { ImportBatchResDto, ImportRowErrorResDto } from "../dto/response/import-
 import { ProfileResDto } from "../dto/response/profile.res.dto";
 import { parseProfileList, splitFullName, yearFromBatch } from "../helpers/profile.helper";
 import type { DirectoryCsvRow } from "../types/directory-import.types";
+import type { DirectoryPersonSummary, UserDirectoryProfile } from "../types/user-directory.types";
 import type { SessionAccount } from "../types/user.types";
 
 export class UserMapper {
@@ -245,6 +246,36 @@ export class UserMapper {
       education: parseProfileList<EducationItem>(profile.education),
       experience: parseProfileList<ExperienceItem>(profile.experience),
       skills: parseProfileList<SkillItem>(profile.skills),
+    };
+  }
+
+  static toDirectoryPerson(row: CampusDirectory): DirectoryPersonSummary {
+    return {
+      directoryId: row.id,
+      userId: row.userId ?? null,
+      usn: row.usn,
+      fullName: row.fullName,
+      collegeEmail: row.collegeEmail,
+      personalEmail: row.personalEmail ?? null,
+      role: row.role,
+      status: row.status,
+      department: row.department ?? null,
+      batch: row.batch ?? null,
+      program: row.program ?? null,
+    };
+  }
+
+  static toUserDirectoryProfile(
+    user: UserAccount,
+    directory: CampusDirectory | null,
+    photoKey: string | null,
+  ): UserDirectoryProfile {
+    return {
+      userId: user.id,
+      loginId: user.loginId,
+      accountStatus: user.status,
+      directory: directory ? UserMapper.toDirectoryPerson(directory) : null,
+      photoKey: photoKey || null,
     };
   }
 }

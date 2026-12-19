@@ -8,9 +8,10 @@ import { ChatParticipant } from "./entity/chat-participant.model";
 import { ChatMessage } from "./entity/chat-message.model";
 import { TenantModule } from "src/core/tenant/tenant.module";
 import { NotificationModule } from "src/modules/notification/notification.module";
+import { UserModule } from "src/modules/user/user.module";
 
 @Module({
-  imports: [TenantModule, NotificationModule],
+  imports: [TenantModule, NotificationModule, UserModule],
   controllers: [ChatController],
   providers: [ChatService, ChatDataService],
   exports: [ChatService],

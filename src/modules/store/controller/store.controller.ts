@@ -14,8 +14,18 @@ import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagg
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { API_ERROR_DESCRIPTIONS } from "src/core/common/constants/api-docs.constants";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { CHANGEPAY_PASSTHROUGH_RESPONSE_SCHEMA } from "src/modules/food/constants/food.constants";
 import { CreateFoodOrderReqDto } from "src/modules/food/dto/request/create-food-order.req.dto";
 import { UpdateFoodCartReqDto } from "src/modules/food/dto/request/update-cart.req.dto";
+import { FoodBusinessPageResDto } from "src/modules/food/dto/response/food-business-page.res.dto";
+import { FoodBusinessResDto } from "src/modules/food/dto/response/food-business.res.dto";
+import { FoodCartResDto } from "src/modules/food/dto/response/food-cart.res.dto";
+import { FoodOrderPageResDto } from "src/modules/food/dto/response/food-order-page.res.dto";
+import { FoodOrderResDto } from "src/modules/food/dto/response/food-order.res.dto";
+import { FoodProductPageResDto } from "src/modules/food/dto/response/food-product-page.res.dto";
+import { FoodProductResDto } from "src/modules/food/dto/response/food-product.res.dto";
+import { FoodRazorpayParamsResDto } from "src/modules/food/dto/response/food-razorpay-params.res.dto";
+import { FoodStatusResDto } from "src/modules/food/dto/response/food-status.res.dto";
 import {
   STORE_API_ERROR_DESCRIPTIONS,
   STORE_DEFAULT_ORDERS_PAGE_SIZE,
@@ -36,6 +46,7 @@ export class StoreController {
 
   @Get("status")
   @ApiOperation({ summary: "Whether ChangePay campus store ordering is configured" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Store ordering status", type: FoodStatusResDto })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   status() {
     return ApiResponseDto.success(this.storeService.status(), "Store status");
@@ -43,6 +54,7 @@ export class StoreController {
 
   @Get("businesses")
   @ApiOperation({ summary: "List official campus store businesses from ChangePay" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Businesses retrieved; ChangePay may answer a bare array instead of a page", type: FoodBusinessPageResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -65,6 +77,7 @@ export class StoreController {
 
   @Get("businesses/:businessId")
   @ApiOperation({ summary: "Get campus store business details" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Business retrieved", type: FoodBusinessResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -77,6 +90,7 @@ export class StoreController {
 
   @Get("businesses/:businessId/open")
   @ApiOperation({ summary: "Check if a campus store is open" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Open status retrieved", schema: CHANGEPAY_PASSTHROUGH_RESPONSE_SCHEMA })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -89,6 +103,7 @@ export class StoreController {
 
   @Get("businesses/:businessId/categories")
   @ApiOperation({ summary: "List store catalog categories" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Categories retrieved", schema: CHANGEPAY_PASSTHROUGH_RESPONSE_SCHEMA })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -101,6 +116,7 @@ export class StoreController {
 
   @Get("businesses/:businessId/products")
   @ApiOperation({ summary: "List store products / SKUs" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Products retrieved", type: FoodProductPageResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -125,6 +141,7 @@ export class StoreController {
 
   @Get("businesses/:businessId/categories/:categoryId/products")
   @ApiOperation({ summary: "List products in a store category" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Category products retrieved; ChangePay may answer a bare array instead of a page", type: FoodProductPageResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -149,6 +166,7 @@ export class StoreController {
 
   @Get("businesses/:businessId/products/:productId")
   @ApiOperation({ summary: "Get one store product with SKUs" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Product retrieved", type: FoodProductResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -165,6 +183,7 @@ export class StoreController {
 
   @Put("cart")
   @ApiOperation({ summary: "Price / update the campus store ChangePay cart" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Cart priced and updated", type: FoodCartResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -177,6 +196,7 @@ export class StoreController {
 
   @Get("cart")
   @ApiOperation({ summary: "Read the current campus store cart" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Cart retrieved", type: FoodCartResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -189,6 +209,7 @@ export class StoreController {
 
   @Delete("cart")
   @ApiOperation({ summary: "Clear the current campus store cart" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Cart cleared; data is null" })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -201,6 +222,7 @@ export class StoreController {
 
   @Post("orders")
   @ApiOperation({ summary: "Place a campus store order (COD or Razorpay)" })
+  @ApiResponse({ status: HttpStatus.CREATED, description: "Order created", type: FoodOrderResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -213,6 +235,7 @@ export class StoreController {
 
   @Get("orders")
   @ApiOperation({ summary: "List campus store orders for this student" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Orders retrieved; ChangePay may answer a bare array instead of a page", type: FoodOrderPageResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -233,6 +256,7 @@ export class StoreController {
 
   @Get("orders/:orderId")
   @ApiOperation({ summary: "Get store order detail and payment status" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Order retrieved", type: FoodOrderResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -245,6 +269,7 @@ export class StoreController {
 
   @Get("orders/:orderId/razorpay")
   @ApiOperation({ summary: "Get or create Razorpay checkout params for a store order" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Razorpay params retrieved", type: FoodRazorpayParamsResDto })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -257,6 +282,7 @@ export class StoreController {
 
   @Post("orders/:orderId/payment")
   @ApiOperation({ summary: "Claim COD payment for an unpaid store order" })
+  @ApiResponse({ status: HttpStatus.CREATED, description: "COD payment claimed", schema: CHANGEPAY_PASSTHROUGH_RESPONSE_SCHEMA })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
@@ -269,6 +295,7 @@ export class StoreController {
 
   @Post("orders/:orderId/cancel-checkout")
   @ApiOperation({ summary: "Abandon an unpaid CUSTOMER_PENDING store checkout" })
+  @ApiResponse({ status: HttpStatus.CREATED, description: "Checkout cancelled", schema: CHANGEPAY_PASSTHROUGH_RESPONSE_SCHEMA })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
   @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })

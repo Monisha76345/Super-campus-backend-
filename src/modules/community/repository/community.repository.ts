@@ -1,15 +1,13 @@
 import { EntityManager } from "typeorm";
-import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
-import { UserAccount } from "src/modules/user/entity/user.model";
+import type { PageWindow } from "src/core/common/types/pagination.types";
 import {
   CLUB_AUTHOR_ROLES,
   CLUB_CONTENT_HASHTAG_PATTERN,
   CLUB_CONTENT_TAG_PATTERN,
-  FEED_DEFAULT_LIMIT,
 } from "../constants/community.constants";
 import { CommunityPost } from "../entity/community-post.model";
 import { PostStatus } from "../entity/enums/post-status.enum";
-import type { AuthorAccountRecord, CommunityFeedFilter } from "../types/community.types";
+import type { CommunityFeedFilter } from "../types/community.types";
 
 export class CommunityRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -24,12 +22,11 @@ export class CommunityRepository {
     });
   }
 
-  async findFeedPosts(
+  async findFeedPostsPage(
     campusId: string,
-    limit: number = FEED_DEFAULT_LIMIT,
-    offset: number = 0,
-    filter: CommunityFeedFilter = {},
-  ): Promise<CommunityPost[]> {
+    filter: CommunityFeedFilter,
+    window: PageWindow,
+  ): Promise<[CommunityPost[], number]> {
     const qb = this.manager
       .getRepository(CommunityPost)
       .createQueryBuilder("post")
@@ -56,7 +53,12 @@ export class CommunityRepository {
       qb.andWhere("(post.content LIKE :clubTag OR post.authorRole = 'CLUB')", { clubTag: CLUB_CONTENT_TAG_PATTERN });
     }
 
-    return qb.orderBy("post.createdAt", "DESC").take(limit).skip(offset).getMany();
+    return qb
+      .orderBy("post.createdAt", "DESC")
+      .addOrderBy("post.id", "ASC")
+      .skip(window.skip)
+      .take(window.take)
+      .getManyAndCount();
   }
 
   async findMySubmissions(
@@ -73,28 +75,14 @@ export class CommunityRepository {
       .getMany();
   }
 
-  async softDelete(id: string, deletedBy: string): Promise<void> {
+  async softDelete(id: string, actorId: string): Promise<void> {
     await this.manager
       .getRepository(CommunityPost)
       .update(id, {
         deletedAt: new Date(),
-        deletedBy,
+        deletedBy: actorId,
+        updatedBy: actorId,
         status: PostStatus.REJECTED,
       });
-  }
-
-  async findAuthorAccount(userId: string): Promise<AuthorAccountRecord | null> {
-    const user = await this.manager.getRepository(UserAccount).findOne({
-      where: { id: userId },
-    });
-    if (!user) return null;
-
-    const directory = user.directoryId
-      ? await this.manager.getRepository(CampusDirectory).findOne({
-          where: { id: user.directoryId },
-        })
-      : null;
-
-    return { loginId: user.loginId, directory };
   }
 }

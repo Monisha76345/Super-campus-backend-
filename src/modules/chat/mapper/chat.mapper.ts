@@ -14,7 +14,7 @@ import {
   GROUP_RECIPIENT_ROLE,
 } from "../constants/chat.constants";
 import { formatMessageTime, formatThreadDate, getInitials, toIsoStringOrNull } from "../helpers/chat-format.helper";
-import { ChatDirectoryProfile, ChatDirectoryUser } from "../types/chat.types";
+import { ChatDirectoryMember, ChatDirectoryProfile, ChatDirectoryUser } from "../types/chat.types";
 
 export class ChatMapper {
   static toParticipantSummary(
@@ -39,7 +39,8 @@ export class ChatMapper {
     return {
       userId,
       fullName: directory.fullName,
-      usn: directory.usn,
+      // Synthetic placement / recruiter rows have no usn; the key is omitted from the JSON as before.
+      usn: directory.usn as string | null,
       role: directory.role,
       initials: getInitials(directory.fullName),
       department: directory.department,
@@ -173,9 +174,9 @@ export class ChatMapper {
     };
   }
 
-  static toSearchUserResponse(result: ChatDirectoryUser): SearchUserResDto {
+  static toSearchUserResponse(result: ChatDirectoryMember): SearchUserResDto {
     return {
-      userId: result.user.id,
+      userId: result.userId,
       fullName: result.directory.fullName,
       usn: result.directory.usn,
       collegeEmail: result.directory.collegeEmail,

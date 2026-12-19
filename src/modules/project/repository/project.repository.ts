@@ -1,11 +1,12 @@
 import { EntityManager } from "typeorm";
+import { PageWindow } from "src/core/common/types/pagination.types";
 import { Project } from "../entity/project.model";
 import { ProjectSkill } from "../entity/project-skill.model";
 import { ProjectSupport } from "../entity/project-support.model";
 import { ProjectMedia } from "../entity/project-media.model";
 import { ProjectContribution } from "../entity/project-contribution.model";
 import { ProjectApplication } from "../entity/project-application.model";
-import { CampusDirectoryProfile, ProjectListFilters } from "../types/project.types";
+import { ProjectListFilters } from "../types/project.types";
 
 export class ProjectRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -36,22 +37,15 @@ export class ProjectRepository {
     });
   }
 
-  async findDirectoryProfile(userId?: string, email?: string): Promise<CampusDirectoryProfile | null> {
-    const rows: CampusDirectoryProfile[] = await this.manager.query(
-      "SELECT fullName, usn, role, department, batch FROM campus_directory WHERE (userId = ? AND ? != '') OR (collegeEmail = ? AND ? != '') LIMIT 1",
-      [userId || "", userId || "", email || "", email || ""],
-    );
-    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-  }
-
-  async findAll(options?: ProjectListFilters): Promise<Project[]> {
+  async findPage(options: ProjectListFilters, window: PageWindow): Promise<[Project[], number]> {
     const qb = this.manager
       .getRepository(Project)
       .createQueryBuilder("project")
       .leftJoinAndSelect("project.skills", "skills")
       .leftJoinAndSelect("project.supportNeeds", "supportNeeds")
       .leftJoinAndSelect("project.media", "media")
-      .orderBy("project.createdAt", "DESC");
+      .orderBy("project.createdAt", "DESC")
+      .addOrderBy("project.id", "DESC");
 
     if (options?.status) {
       qb.andWhere("project.status = :status", { status: options.status });
@@ -103,39 +97,60 @@ export class ProjectRepository {
       );
     }
 
-    return qb.getMany();
+    return qb.skip(window.skip).take(window.take).getManyAndCount();
   }
 
   async softDelete(id: string, actorId: string): Promise<void> {
     await this.manager.getRepository(Project).update(id, {
       deletedBy: actorId,
+      updatedBy: actorId,
     });
     await this.manager.getRepository(Project).softDelete(id);
+  }
+
+  async addFunding(projectId: string, amount: number, actorId: string): Promise<void> {
+    await this.manager
+      .createQueryBuilder()
+      .update(Project)
+      .set({
+        fundingRaised: () => "fundingRaised + :amount",
+        backersCount: () => "backersCount + 1",
+        updatedBy: actorId,
+      })
+      .where("id = :id", { id: projectId })
+      .setParameter("amount", amount)
+      .execute();
   }
 
   async saveContribution(contrib: ProjectContribution): Promise<ProjectContribution> {
     return this.manager.getRepository(ProjectContribution).save(contrib);
   }
 
-  async findContributions(projectId: string): Promise<ProjectContribution[]> {
+  async findContributionsPage(projectId: string, window: PageWindow): Promise<[ProjectContribution[], number]> {
     return this.manager
       .getRepository(ProjectContribution)
       .createQueryBuilder("c")
       .where("c.projectId = :projectId", { projectId })
       .orderBy("c.createdAt", "DESC")
-      .getMany();
+      .addOrderBy("c.id", "DESC")
+      .skip(window.skip)
+      .take(window.take)
+      .getManyAndCount();
   }
 
   async saveApplication(app: ProjectApplication): Promise<ProjectApplication> {
     return this.manager.getRepository(ProjectApplication).save(app);
   }
 
-  async findApplications(projectId: string): Promise<ProjectApplication[]> {
+  async findApplicationsPage(projectId: string, window: PageWindow): Promise<[ProjectApplication[], number]> {
     return this.manager
       .getRepository(ProjectApplication)
       .createQueryBuilder("a")
       .where("a.projectId = :projectId", { projectId })
       .orderBy("a.createdAt", "DESC")
-      .getMany();
+      .addOrderBy("a.id", "DESC")
+      .skip(window.skip)
+      .take(window.take)
+      .getManyAndCount();
   }
 }

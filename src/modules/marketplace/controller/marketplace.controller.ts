@@ -12,6 +12,7 @@ import {
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { LISTING_PUBLISHED_MESSAGE, LISTING_SUBMITTED_MESSAGE } from "../constants/marketplace.constants";
 import { CreateMarketplaceItemReqDto } from "../dto/request/create-marketplace-item.req.dto";
 import { MarketplaceQueryDto } from "../dto/request/marketplace-query.dto";
@@ -53,7 +54,11 @@ export class MarketplaceController {
     summary: "Browse approved marketplace listings",
     description: "Filter by category, condition, or search query.",
   })
-  @ApiResponse({ status: HttpStatus.OK, description: "Approved listings matching the filters", type: [MarketplaceItemResDto] })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: "One page of approved listings matching the filters; pagination is in metadata.pagination",
+    type: [MarketplaceItemResDto],
+  })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "A query parameter failed validation" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "The listings could not be loaded" })
   async listItems(
@@ -67,14 +72,16 @@ export class MarketplaceController {
   @Get("items/my")
   @ApiOperation({
     summary: "List current user's listings",
-    description: "Returns all listings created by the user, including pending, approved, and sold.",
+    description: "Returns the user's listings one page at a time, including pending, approved, and sold.",
   })
-  @ApiResponse({ status: HttpStatus.OK, description: "Listings created by the current user", type: [MarketplaceItemResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "One page of listings created by the current user; pagination is in metadata.pagination", type: [MarketplaceItemResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "page or limit failed validation" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Your listings could not be loaded" })
   async myItems(
     @CurrentUser() user: JwtPayload,
+    @Query() query: PaginationQueryDto,
   ): Promise<ApiResponseDto<MarketplaceItemResDto[]>> {
-    const result = await this.marketplaceService.findMyItems(user);
+    const result = await this.marketplaceService.findMyItems(user, query);
     return ApiResponseDto.success(result, "Success");
   }
 
@@ -83,13 +90,15 @@ export class MarketplaceController {
     summary: "Admin only: List items pending review",
     description: "Returns items submitted by students waiting for admin moderation.",
   })
-  @ApiResponse({ status: HttpStatus.OK, description: "Listings waiting for review", type: [MarketplaceItemResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "One page of listings waiting for review; pagination is in metadata.pagination", type: [MarketplaceItemResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "page or limit failed validation" })
   @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "The caller is not a campus administrator" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "The review queue could not be loaded" })
   async pendingItems(
     @CurrentUser() user: JwtPayload,
+    @Query() query: PaginationQueryDto,
   ): Promise<ApiResponseDto<MarketplaceItemResDto[]>> {
-    const result = await this.marketplaceService.findPending(user);
+    const result = await this.marketplaceService.findPending(user, query);
     return ApiResponseDto.success(result, "Success");
   }
 

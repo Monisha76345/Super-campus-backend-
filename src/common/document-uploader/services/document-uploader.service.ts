@@ -3,13 +3,14 @@ import { Readable } from "stream";
 import { BufferedFile } from "src/common/s3-client/file.model";
 import { S3ClientService } from "src/common/s3-client/s3-client.service";
 import { getAuditContext } from "src/core/audit/audit-context";
+import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
-import { DocumentMetaInfo } from "src/common/document-uploader/models/documentmetainfo.model";
+import { DocumentListQueryDto } from "src/modules/document/dto/request/document-list-query.req.dto";
 import { DocumentRefType } from "src/modules/document/entity/enums/document-ref-type.enum";
 import { DocumentStatus } from "src/modules/document/entity/enums/document-status.enum";
 import { DocumentType } from "src/modules/document/entity/enums/document-type.enum";
-import { DocumentDataService } from "src/modules/document/service/document-data.service";
+import { DocumentService } from "src/modules/document/service/document.service";
 import {
   DEFAULT_DOCUMENT_REF_ID,
   DEFAULT_DOCUMENT_REF_TYPE,
@@ -34,6 +35,8 @@ import {
   DocumentUploadMeta,
   UploadedDocument,
 } from "../types/document-uploader.types";
+import { DocumentMetaResDto } from "src/modules/document/dto/response/document-meta.res.dto";
+import { PaginatedResult } from "src/core/common/types/pagination.types";
 
 @Injectable()
 export class DocumentUploaderService {
@@ -41,7 +44,7 @@ export class DocumentUploaderService {
 
   constructor(
     private readonly storage: S3ClientService,
-    private readonly documents: DocumentDataService,
+    private readonly documents: DocumentService,
     private readonly tenantContext: TenantContextService,
   ) {}
 
@@ -87,14 +90,13 @@ export class DocumentUploaderService {
       this.logger.debug(
         `User ${audit.userId ?? "anonymous"} is storing a file namespace=${namespace} meta=${JSON.stringify(meta)} fileName=${file.originalname}`,
       );
-      const savedMeta = await this.documents.saveMeta(namespace, {
+      const actorId = audit.userId ?? null;
+      const savedMeta = await this.documents.createMeta(namespace, {
         entityType: meta.entityType,
         entityId: meta.entityId,
         refType: meta.refType,
         refId: meta.refId,
-        userId: audit.userId ?? null,
-        createdBy: audit.userId ?? null,
-        updatedBy: audit.userId ?? null,
+        actorId,
       });
       const key = savedMeta.id;
 
@@ -111,7 +113,7 @@ export class DocumentUploaderService {
         });
 
         const refType = this.toRefType(meta.refType);
-        const doc = await this.documents.saveDocument(namespace, {
+        const documentId = await this.documents.createDocument(namespace, {
           name: this.uniqueName(file.originalname, key),
           refId: meta.refId,
           refType,
@@ -121,19 +123,18 @@ export class DocumentUploaderService {
           contentId: meta.entityId,
           url: key,
           status: DocumentStatus.ACTIVE,
-          createdBy: audit.userId ?? null,
-          updatedBy: audit.userId ?? null,
+          actorId,
         });
 
         return {
           key,
           fileName: file.originalname,
           url: key,
-          documentId: doc.id,
+          documentId,
         };
       } catch (err) {
         this.logger.error(`Upload failed for ${key}: ${(err as Error).message}`, (err as Error).stack);
-        await this.documents.removeMeta(namespace, key);
+        await this.documents.softDeleteMeta(namespace, key, actorId);
         throw err;
       }
     } catch (error) {
@@ -146,24 +147,23 @@ export class DocumentUploaderService {
     }
   }
 
-  async getDocuments(criteria: DocumentTargetFields): Promise<DocumentMetaInfo[]> {
+  async getDocuments(query: DocumentListQueryDto): Promise<PaginatedResult<DocumentMetaResDto>> {
     try {
-      this.logger.debug(`Listing documents query=${JSON.stringify(criteria)}`);
-      if (!criteria.entityType || !criteria.entityId) {
+      this.logger.debug(`User ${getAuditContext().userId ?? "anonymous"} is listing documents query=${JSON.stringify(redactSecrets(query))}`);
+      if (!query.entityType || !query.entityId) {
         throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.ENTITY_REQUIRED, HttpStatus.BAD_REQUEST);
       }
       const namespace = this.tenantContext.getTenantId();
-      return await this.documents.findMeta(namespace, {
-        entityType: criteria.entityType,
-        entityId: criteria.entityId,
-        ...(criteria.refType ? { refType: criteria.refType } : {}),
-        ...(criteria.refId ? { refId: criteria.refId } : {}),
-      });
+      return await this.documents.listMeta(
+        namespace,
+        { entityType: query.entityType, entityId: query.entityId, refType: query.refType, refId: query.refId },
+        query,
+      );
     } catch (error) {
       rethrowServiceError(
         error,
         this.logger,
-        `DocumentUploaderService.getDocuments entityType=${criteria.entityType} entityId=${criteria.entityId}`,
+        `DocumentUploaderService.getDocuments entityType=${query.entityType} entityId=${query.entityId}`,
         "Could not load the documents",
       );
     }
@@ -178,20 +178,8 @@ export class DocumentUploaderService {
       if (!doc) {
         throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.DOCUMENT_NOT_FOUND, HttpStatus.NOT_FOUND);
       }
-      if (audit.userId) {
-        doc.deletedBy = audit.userId;
-        doc.updatedBy = audit.userId;
-      }
       await this.storage.delete(key);
-      await this.documents.softRemoveMeta(namespace, doc);
-      const record = await this.documents.findDocumentByLocation(namespace, key);
-      if (record) {
-        if (audit.userId) {
-          record.deletedBy = audit.userId;
-          record.updatedBy = audit.userId;
-        }
-        await this.documents.softRemoveDocument(namespace, record);
-      }
+      await this.documents.softDeleteByKey(namespace, key, audit.userId ?? null);
       return { message: DOCUMENT_UPLOADER_MESSAGES.DELETED };
     } catch (error) {
       rethrowServiceError(

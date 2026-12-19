@@ -56,20 +56,8 @@ export class SportsBookingResDto {
   @ApiProperty({ example: "2026-10-17T09:24:00.000Z" })
   createdAt: string;
 
-  @ApiPropertyOptional({ nullable: true })
-  createdBy: string | null;
-
   @ApiProperty({ example: "2026-10-17T09:24:00.000Z" })
   updatedAt: string;
-
-  @ApiPropertyOptional({ nullable: true })
-  updatedBy: string | null;
-
-  @ApiPropertyOptional({ nullable: true })
-  deletedAt: string | null;
-
-  @ApiPropertyOptional({ nullable: true })
-  deletedBy: string | null;
 
   @ApiPropertyOptional({ example: "Badminton Court 3" })
   facilityName?: string;

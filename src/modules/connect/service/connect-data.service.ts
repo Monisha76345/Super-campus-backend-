@@ -1,16 +1,14 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import type { PageWindow } from "src/core/common/types/pagination.types";
 import { DbClientService } from "src/core/database/db-client.service";
-import { DirectoryRole } from "src/modules/user/entity/enums/directory-role.enum";
 import { ConnectRepository } from "../repository/connect.repository";
 import { CampusEvent } from "../entity/campus-event.model";
 import { CampusClub } from "../entity/campus-club.model";
 import { CampusOpportunity } from "../entity/campus-opportunity.model";
 import { CampusConnection } from "../entity/campus-connection.model";
 import { ConnectionStatus } from "../entity/enums/connection-status.enum";
-import { EventStatus } from "../entity/enums/event-status.enum";
 import { OpportunityType } from "../entity/enums/opportunity-type.enum";
-import type { ConnectionMemberRecord, MemberRecord, MemberSearchFilter } from "../types/connect.types";
 
 @Injectable()
 export class ConnectDataService {
@@ -28,12 +26,12 @@ export class ConnectDataService {
     }
   }
 
-  async findEvents(namespace: string, status?: EventStatus): Promise<CampusEvent[]> {
+  async findEventsPage(namespace: string, window: PageWindow): Promise<[CampusEvent[], number]> {
     try {
-      this.logger.debug(`Loading campus events in namespace ${namespace} status=${status}`);
-      return await (await this.repo(namespace)).findEvents(status);
+      this.logger.debug(`Loading campus events in namespace ${namespace} (skip=${window.skip}, take=${window.take})`);
+      return await (await this.repo(namespace)).findEventsPage(window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectDataService.findEvents namespace=${namespace}`, "Could not load events");
+      rethrowServiceError(error, this.logger, `ConnectDataService.findEventsPage namespace=${namespace}`, "Could not load events");
     }
   }
 
@@ -55,12 +53,12 @@ export class ConnectDataService {
     }
   }
 
-  async findActiveClubs(namespace: string): Promise<CampusClub[]> {
+  async findActiveClubsPage(namespace: string, window: PageWindow): Promise<[CampusClub[], number]> {
     try {
-      this.logger.debug(`Loading active clubs in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findActiveClubs();
+      this.logger.debug(`Loading active clubs in namespace ${namespace} (skip=${window.skip}, take=${window.take})`);
+      return await (await this.repo(namespace)).findActiveClubsPage(window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectDataService.findActiveClubs namespace=${namespace}`, "Could not load clubs");
+      rethrowServiceError(error, this.logger, `ConnectDataService.findActiveClubsPage namespace=${namespace}`, "Could not load clubs");
     }
   }
 
@@ -100,12 +98,16 @@ export class ConnectDataService {
     }
   }
 
-  async findOpportunities(namespace: string, type?: OpportunityType): Promise<CampusOpportunity[]> {
+  async findOpportunitiesPage(
+    namespace: string,
+    type: OpportunityType | undefined,
+    window: PageWindow,
+  ): Promise<[CampusOpportunity[], number]> {
     try {
-      this.logger.debug(`Loading opportunities in namespace ${namespace} type=${type}`);
-      return await (await this.repo(namespace)).findOpportunities(type);
+      this.logger.debug(`Loading opportunities in namespace ${namespace} type=${type} (skip=${window.skip}, take=${window.take})`);
+      return await (await this.repo(namespace)).findOpportunitiesPage(type, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectDataService.findOpportunities namespace=${namespace}`, "Could not load opportunities");
+      rethrowServiceError(error, this.logger, `ConnectDataService.findOpportunitiesPage namespace=${namespace}`, "Could not load opportunities");
     }
   }
 
@@ -115,42 +117,6 @@ export class ConnectDataService {
       return await (await this.repo(namespace)).createOpportunity(opportunity);
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectDataService.createOpportunity opportunityId=${opportunity.id} namespace=${namespace}`, "Could not publish the opportunity");
-    }
-  }
-
-  async findCreatorRecords(namespace: string, userIds: string[]): Promise<MemberRecord[]> {
-    try {
-      this.logger.debug(`Loading ${userIds.length} creator profiles in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findCreatorRecords(userIds);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectDataService.findCreatorRecords namespace=${namespace}`, "Could not load opportunity creators");
-    }
-  }
-
-  async findPlacementAdminRecord(namespace: string, roles: DirectoryRole[], lookupLimit: number): Promise<MemberRecord | null> {
-    try {
-      this.logger.debug(`Loading placement admin in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findPlacementAdminRecord(roles, lookupLimit);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectDataService.findPlacementAdminRecord namespace=${namespace}`, "Could not load the placement admin");
-    }
-  }
-
-  async searchMembers(namespace: string, filter: MemberSearchFilter): Promise<MemberRecord[]> {
-    try {
-      this.logger.debug(`Searching members in namespace ${namespace} filter=${JSON.stringify(filter)}`);
-      return await (await this.repo(namespace)).searchMembers(filter);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectDataService.searchMembers namespace=${namespace}`, "Could not load members");
-    }
-  }
-
-  async findMemberById(namespace: string, userId: string): Promise<MemberRecord | null> {
-    try {
-      this.logger.debug(`Loading member ${userId} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findMemberById(userId);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectDataService.findMemberById userId=${userId} namespace=${namespace}`, "Could not load the member");
     }
   }
 
@@ -203,15 +169,29 @@ export class ConnectDataService {
     }
   }
 
-  async findIncomingRequests(
+  async findAcceptedConnectionsPageForUser(
+    namespace: string,
+    userId: string,
+    window: PageWindow,
+  ): Promise<[CampusConnection[], number]> {
+    try {
+      this.logger.debug(`Loading accepted connections of user ${userId} in namespace ${namespace} (skip=${window.skip}, take=${window.take})`);
+      return await (await this.repo(namespace)).findAcceptedConnectionsPageForUser(userId, window);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectDataService.findAcceptedConnectionsPageForUser userId=${userId} namespace=${namespace}`, "Could not load connections");
+    }
+  }
+
+  async findPendingRequestsPageForReceiver(
     namespace: string,
     receiverUserId: string,
-  ): Promise<ConnectionMemberRecord[]> {
+    window: PageWindow,
+  ): Promise<[CampusConnection[], number]> {
     try {
-      this.logger.debug(`Loading incoming requests of user ${receiverUserId} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findIncomingRequests(receiverUserId);
+      this.logger.debug(`Loading incoming requests of user ${receiverUserId} in namespace ${namespace} (skip=${window.skip}, take=${window.take})`);
+      return await (await this.repo(namespace)).findPendingRequestsPageForReceiver(receiverUserId, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectDataService.findIncomingRequests userId=${receiverUserId} namespace=${namespace}`, "Could not load connection requests");
+      rethrowServiceError(error, this.logger, `ConnectDataService.findPendingRequestsPageForReceiver userId=${receiverUserId} namespace=${namespace}`, "Could not load connection requests");
     }
   }
 
@@ -237,18 +217,6 @@ export class ConnectDataService {
       return await (await this.repo(namespace)).updateConnectionStatus(id, status);
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectDataService.updateConnectionStatus connectionId=${id} namespace=${namespace}`, "Could not update the connection request");
-    }
-  }
-
-  async findAcceptedConnections(
-    namespace: string,
-    userId: string,
-  ): Promise<ConnectionMemberRecord[]> {
-    try {
-      this.logger.debug(`Loading connection network of user ${userId} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findAcceptedConnections(userId);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectDataService.findAcceptedConnections userId=${userId} namespace=${namespace}`, "Could not load your connections");
     }
   }
 }

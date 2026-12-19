@@ -1,5 +1,9 @@
-import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
+import { EntityManager } from "typeorm";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
+import { paginated } from "src/core/common/http/paginated";
+import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
@@ -18,14 +22,11 @@ import { DevicePlatform } from "../entity/enums/device-platform.enum";
 import { NotificationPreference } from "../entity/notification-preference.model";
 import { NotificationMapper } from "../mapper/notification.mapper";
 import { applyPreferenceUpdates, isCategoryEnabled } from "../helpers/notification-preference.helper";
-import {
-  INBOX_DEFAULT_LIMIT,
-  INBOX_DEFAULT_OFFSET,
-  NOTIFICATION_ERROR_MESSAGES,
-} from "../constants/notification.constants";
+import { NOTIFICATION_ERROR_MESSAGES } from "../constants/notification.constants";
 import { CreateNotificationInput, RoleNotificationInput } from "../types/notification.types";
 import { ExpoPushService } from "./expo-push.service";
 import { NotificationDataService } from "./notification-data.service";
+import { PaginatedResult } from "src/core/common/types/pagination.types";
 
 @Injectable()
 export class NotificationService {
@@ -35,7 +36,7 @@ export class NotificationService {
     private readonly data: NotificationDataService,
     private readonly expoPush: ExpoPushService,
     private readonly tenantContext: TenantContextService,
-    private readonly userService: UserService,
+    @Inject(forwardRef(() => UserService)) private readonly userService: UserService,
   ) {}
 
   /**
@@ -93,14 +94,52 @@ export class NotificationService {
     }
   }
 
-  async listInbox(userId: string, limit = INBOX_DEFAULT_LIMIT, offset = INBOX_DEFAULT_OFFSET): Promise<NotificationResDto[]> {
+  async listInbox(userId: string, query: PaginationQueryDto): Promise<PaginatedResult<NotificationResDto>> {
     try {
-      this.logger.debug(`User ${userId} is listing notifications limit=${limit} offset=${offset}`);
+      this.logger.debug(`User ${userId} is listing notifications: ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const rows = await this.data.findByUserId(namespace, userId, limit, offset);
-      return rows.map(NotificationMapper.toResponse);
+      const [rows, total] = await this.data.findPageByUserId(namespace, userId, toPageWindow(query));
+      return paginated(rows.map(NotificationMapper.toResponse), { page: query.page, limit: query.limit, total });
     } catch (error) {
-      rethrowServiceError(error, this.logger, `NotificationService.listInbox userId=${userId}`, "Could not load your notifications");
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.listInbox userId=${userId} page=${query.page} limit=${query.limit}`,
+        "Could not load your notifications",
+      );
+    }
+  }
+
+  /** Soft-deletes every push token of `userId` (account deletion), stamping `actorId` as deleter and updater. */
+  async softDeleteDeviceTokensForUser(namespace: string, userId: string, actorId: string): Promise<void> {
+    try {
+      this.logger.debug(`User ${actorId} is removing all device tokens of user ${userId} in namespace ${namespace}`);
+      await this.data.softDeleteDeviceTokensForUser(namespace, userId, actorId);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.softDeleteDeviceTokensForUser userId=${userId} namespace=${namespace}`,
+        "Could not remove the device registrations",
+      );
+    }
+  }
+
+  /**
+   * Account purge (approved hard-delete exception): permanently removes the user's device tokens,
+   * notification preferences, and inbox rows. Pass `manager` to join the caller's transaction.
+   */
+  async purgeForUser(namespace: string, userId: string, manager?: EntityManager): Promise<void> {
+    try {
+      this.logger.debug(`Purging notification data of user ${userId} in namespace ${namespace}`);
+      await this.data.purgeForUser(namespace, userId, manager);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationService.purgeForUser userId=${userId} namespace=${namespace}`,
+        "Could not remove the account notifications",
+      );
     }
   }
 

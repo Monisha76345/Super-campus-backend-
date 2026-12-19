@@ -96,7 +96,7 @@ export class ChangePayClientService {
       if (response.status < HttpStatus.OK || response.status >= HttpStatus.AMBIGUOUS) {
         const detail = describeChangePayFailure(payload, response.text, response.statusText);
         this.logger.warn(`ChangePay ${method} ${options.path} → ${response.status}: ${detail}`);
-        throw new HttpException(detail || `ChangePay request failed (${response.status})`, HttpStatus.BAD_GATEWAY);
+        throw new HttpException(FOOD_MESSAGES.CHANGEPAY_REQUEST_REJECTED, HttpStatus.BAD_GATEWAY);
       }
 
       if (response.status === HttpStatus.NO_CONTENT) {

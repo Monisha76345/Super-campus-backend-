@@ -22,14 +22,29 @@ import {
 import { CreateFoodAddressReqDto, UpdateFoodAddressReqDto } from "../dto/request/create-address.req.dto";
 import { CreateFoodOrderReqDto } from "../dto/request/create-food-order.req.dto";
 import { UpdateFoodCartReqDto } from "../dto/request/update-cart.req.dto";
+import { FoodAddressResDto } from "../dto/response/food-address.res.dto";
+import { FoodBusinessResDto } from "../dto/response/food-business.res.dto";
+import { FoodCartResDto } from "../dto/response/food-cart.res.dto";
+import { FoodOrderResDto } from "../dto/response/food-order.res.dto";
+import { FoodProductPageResDto } from "../dto/response/food-product-page.res.dto";
+import { FoodProductResDto } from "../dto/response/food-product.res.dto";
+import { FoodRazorpayCheckoutSessionResDto } from "../dto/response/food-razorpay-checkout-session.res.dto";
+import { FoodRazorpayParamsResDto } from "../dto/response/food-razorpay-params.res.dto";
+import { FoodStatusResDto } from "../dto/response/food-status.res.dto";
 import { FoodDeliveryType } from "../entity/enums/food-delivery-type.enum";
 import { FoodPaymentType } from "../entity/enums/food-payment-type.enum";
 import { extractExternalLoginToken } from "../helpers/changepay-response.helper";
+import { isChangePayRecord } from "../helpers/changepay-payload.helper";
 import { buildRazorpayCheckoutHtml } from "../helpers/razorpay-checkout-page.helper";
+import { FoodMapper } from "../mapper/food.mapper";
 import {
   ChangePayExternalLoginResponse,
-  FoodStatus,
-  RazorpayCheckoutSession,
+  ChangePayPassthroughPayload,
+  ChangePayRecord,
+  FoodAddressListResult,
+  FoodBusinessListResult,
+  FoodOrderListResult,
+  FoodProductListResult,
   RazorpayCheckoutTicket,
 } from "../types/food.types";
 import { ChangePayClientService } from "./changepay-client.service";
@@ -45,18 +60,20 @@ export class FoodService {
     private readonly tenantContext: TenantContextService,
   ) {}
 
-  status(): FoodStatus {
-    return {
-      enabled: this.changepay.isConfigured(),
-      clusterId: this.changepay.isConfigured() ? this.changepay.clusterId : null,
-    };
+  status(): FoodStatusResDto {
+    return FoodMapper.toStatusResponse(this.changepay.isConfigured(), this.changepay.clusterId);
   }
 
-  async listBusinesses(userId: string, searchQuery?: string, page = FOOD_DEFAULT_PAGE, pageSize = FOOD_DEFAULT_PAGE_SIZE) {
+  async listBusinesses(
+    userId: string,
+    searchQuery?: string,
+    page = FOOD_DEFAULT_PAGE,
+    pageSize = FOOD_DEFAULT_PAGE_SIZE,
+  ): Promise<FoodBusinessListResult> {
     try {
       this.logger.debug(`User ${userId} is listing businesses search=${searchQuery ?? ""} page=${page} pageSize=${pageSize}`);
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         path: "/api/v1/businesses/",
         vendorJwt,
         query: {
@@ -66,25 +83,27 @@ export class FoodService {
           page_size: this.clampPageSize(pageSize),
         },
       });
+      return FoodMapper.toBusinessListResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.listBusinesses userId=${userId}`, "Could not load the businesses");
     }
   }
 
-  async getBusiness(userId: string, businessId: string) {
+  async getBusiness(userId: string, businessId: string): Promise<FoodBusinessResDto> {
     try {
       this.logger.debug(`User ${userId} is loading business ${businessId}`);
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         path: `/api/v1/businesses/${businessId}`,
         vendorJwt,
       });
+      return FoodMapper.toBusinessResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.getBusiness businessId=${businessId} userId=${userId}`, "Could not load the business");
     }
   }
 
-  async getBusinessOpen(userId: string, businessId: string) {
+  async getBusinessOpen(userId: string, businessId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is checking if business ${businessId} is open`);
       const vendorJwt = await this.vendorJwt(userId);
@@ -102,7 +121,7 @@ export class FoodService {
     }
   }
 
-  async listCategories(userId: string, businessId: string) {
+  async listCategories(userId: string, businessId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is listing categories of business ${businessId}`);
       const vendorJwt = await this.vendorJwt(userId);
@@ -121,13 +140,13 @@ export class FoodService {
     page = FOOD_DEFAULT_PAGE,
     pageSize = FOOD_DEFAULT_PAGE_SIZE,
     filter?: string,
-  ) {
+  ): Promise<FoodProductPageResDto> {
     try {
       this.logger.debug(
         `User ${userId} is listing products of business ${businessId} page=${page} pageSize=${pageSize} filter=${filter ?? ""}`,
       );
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         path: `/api/v1/businesses/${businessId}/catalog/products`,
         vendorJwt,
         query: {
@@ -137,6 +156,7 @@ export class FoodService {
           in_stock: true,
         },
       });
+      return FoodMapper.toProductPageResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.listProducts businessId=${businessId} userId=${userId}`, "Could not load the products");
     }
@@ -148,13 +168,13 @@ export class FoodService {
     categoryId: number,
     page = FOOD_DEFAULT_PAGE,
     pageSize = FOOD_DEFAULT_PAGE_SIZE,
-  ) {
+  ): Promise<FoodProductListResult> {
     try {
       this.logger.debug(
         `User ${userId} is listing products of category ${categoryId} in business ${businessId} page=${page} pageSize=${pageSize}`,
       );
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         path: `/api/v1/businesses/${businessId}/catalog/categories/${categoryId}/products`,
         vendorJwt,
         query: {
@@ -162,6 +182,7 @@ export class FoodService {
           page_size: this.clampPageSize(pageSize),
         },
       });
+      return FoodMapper.toProductListResponse(payload);
     } catch (error) {
       rethrowServiceError(
         error,
@@ -172,14 +193,15 @@ export class FoodService {
     }
   }
 
-  async getProduct(userId: string, businessId: string, productId: number) {
+  async getProduct(userId: string, businessId: string, productId: number): Promise<FoodProductResDto> {
     try {
       this.logger.debug(`User ${userId} is loading product ${productId} of business ${businessId}`);
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         path: `/api/v1/businesses/${businessId}/catalog/products/${productId}`,
         vendorJwt,
       });
+      return FoodMapper.toProductResponse(payload);
     } catch (error) {
       rethrowServiceError(
         error,
@@ -190,7 +212,12 @@ export class FoodService {
     }
   }
 
-  async listSkuAddons(userId: string, businessId: string, skuId: number, page = FOOD_DEFAULT_PAGE) {
+  async listSkuAddons(
+    userId: string,
+    businessId: string,
+    skuId: number,
+    page = FOOD_DEFAULT_PAGE,
+  ): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is listing add-ons of SKU ${skuId} in business ${businessId} page=${page}`);
       const vendorJwt = await this.vendorJwt(userId);
@@ -209,52 +236,55 @@ export class FoodService {
     }
   }
 
-  async listAddresses(userId: string) {
+  async listAddresses(userId: string): Promise<FoodAddressListResult> {
     try {
       this.logger.debug(`User ${userId} is listing delivery addresses`);
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         path: "/api/v1/addresses/",
         vendorJwt,
       });
+      return FoodMapper.toAddressListResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.listAddresses userId=${userId}`, "Could not load your addresses");
     }
   }
 
-  async createAddress(userId: string, body: CreateFoodAddressReqDto) {
+  async createAddress(userId: string, body: CreateFoodAddressReqDto): Promise<FoodAddressResDto> {
     try {
       this.logger.debug(`User ${userId} is creating a delivery address body=${JSON.stringify(redactSecrets(body))}`);
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         method: "POST",
         path: "/api/v1/addresses/",
         vendorJwt,
         body,
       });
+      return FoodMapper.toAddressResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.createAddress userId=${userId}`, "Could not save the address");
     }
   }
 
-  async updateAddress(userId: string, addressId: string, body: UpdateFoodAddressReqDto) {
+  async updateAddress(userId: string, addressId: string, body: UpdateFoodAddressReqDto): Promise<FoodAddressResDto> {
     try {
       this.logger.debug(
         `User ${userId} is updating delivery address ${addressId} body=${JSON.stringify(redactSecrets(body))}`,
       );
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         method: "PATCH",
         path: `/api/v1/addresses/${addressId}`,
         vendorJwt,
         body,
       });
+      return FoodMapper.toAddressResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.updateAddress addressId=${addressId} userId=${userId}`, "Could not update the address");
     }
   }
 
-  async deleteAddress(userId: string, addressId: string) {
+  async deleteAddress(userId: string, addressId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is deleting delivery address ${addressId}`);
       const vendorJwt = await this.vendorJwt(userId);
@@ -268,14 +298,14 @@ export class FoodService {
     }
   }
 
-  async updateCart(userId: string, body: UpdateFoodCartReqDto) {
+  async updateCart(userId: string, body: UpdateFoodCartReqDto): Promise<FoodCartResDto> {
     try {
       this.logger.debug(`User ${userId} is updating the cart body=${JSON.stringify(redactSecrets(body))}`);
       if (body.delivery_type === FoodDeliveryType.DA_DELIVERY && !body.delivery_address_id) {
         throw new HttpException(FOOD_MESSAGES.DELIVERY_ADDRESS_REQUIRED, HttpStatus.BAD_REQUEST);
       }
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         method: "PUT",
         path: "/api/v1/orders/cart",
         vendorJwt,
@@ -288,25 +318,27 @@ export class FoodService {
           customer_note: body.customer_note,
         },
       });
+      return FoodMapper.toCartResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.updateCart businessId=${body.business_id} userId=${userId}`, "Could not update your cart");
     }
   }
 
-  async getCart(userId: string) {
+  async getCart(userId: string): Promise<FoodCartResDto> {
     try {
       this.logger.debug(`User ${userId} is loading the cart`);
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         path: "/api/v1/orders/cart",
         vendorJwt,
       });
+      return FoodMapper.toCartResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.getCart userId=${userId}`, "Could not load your cart");
     }
   }
 
-  async clearCart(userId: string) {
+  async clearCart(userId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is clearing the cart`);
       const vendorJwt = await this.vendorJwt(userId);
@@ -320,7 +352,7 @@ export class FoodService {
     }
   }
 
-  async createOrder(userId: string, body: CreateFoodOrderReqDto) {
+  async createOrder(userId: string, body: CreateFoodOrderReqDto): Promise<FoodOrderResDto> {
     try {
       this.logger.debug(`User ${userId} is placing an order body=${JSON.stringify(redactSecrets(body))}`);
       if (body.delivery_type === FoodDeliveryType.DA_DELIVERY && !body.delivery_address_id) {
@@ -331,7 +363,7 @@ export class FoodService {
         throw new HttpException(FOOD_MESSAGES.RAZORPAY_ONLY, HttpStatus.BAD_REQUEST);
       }
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         method: "POST",
         path: "/api/v1/orders/",
         vendorJwt,
@@ -349,29 +381,35 @@ export class FoodService {
           table_number: body.table_number,
         },
       });
+      return FoodMapper.toOrderResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.createOrder businessId=${body.business_id} userId=${userId}`, "Could not place your order");
     }
   }
 
-  async getOrder(userId: string, orderId: string) {
+  async getOrder(userId: string, orderId: string): Promise<FoodOrderResDto> {
     try {
       this.logger.debug(`User ${userId} is loading order ${orderId}`);
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         path: `/api/v1/orders/${orderId}`,
         vendorJwt,
       });
+      return FoodMapper.toOrderResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.getOrder orderId=${orderId} userId=${userId}`, "Could not load the order");
     }
   }
 
-  async listOrders(userId: string, page = FOOD_DEFAULT_PAGE, pageSize = FOOD_DEFAULT_ORDERS_PAGE_SIZE) {
+  async listOrders(
+    userId: string,
+    page = FOOD_DEFAULT_PAGE,
+    pageSize = FOOD_DEFAULT_ORDERS_PAGE_SIZE,
+  ): Promise<FoodOrderListResult> {
     try {
       this.logger.debug(`User ${userId} is listing orders page=${page} pageSize=${pageSize}`);
       const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
+      const payload = await this.changepay.request({
         path: "/api/v1/orders/",
         vendorJwt,
         query: {
@@ -379,19 +417,17 @@ export class FoodService {
           page_size: this.clampPageSize(pageSize),
         },
       });
+      return FoodMapper.toOrderListResponse(payload);
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.listOrders userId=${userId}`, "Could not load your orders");
     }
   }
 
-  async getRazorpayParams(userId: string, orderId: string) {
+  async getRazorpayParams(userId: string, orderId: string): Promise<FoodRazorpayParamsResDto> {
     try {
       this.logger.debug(`User ${userId} is loading Razorpay params for order ${orderId}`);
-      const vendorJwt = await this.vendorJwt(userId);
-      return await this.changepay.request({
-        path: `/api/v1/orders/${orderId}/razorpay`,
-        vendorJwt,
-      });
+      const params = await this.fetchRazorpayParams(userId, orderId);
+      return FoodMapper.toRazorpayParamsResponse(params);
     } catch (error) {
       rethrowServiceError(
         error,
@@ -402,22 +438,22 @@ export class FoodService {
     }
   }
 
-  async createRazorpayCheckoutSession(userId: string, orderId: string): Promise<RazorpayCheckoutSession> {
+  async createRazorpayCheckoutSession(userId: string, orderId: string): Promise<FoodRazorpayCheckoutSessionResDto> {
     try {
       this.logger.debug(`User ${userId} is creating a Razorpay checkout session for order ${orderId}`);
-      const params = (await this.getRazorpayParams(userId, orderId)) as Record<string, unknown>;
-      if (!params || typeof params !== "object") {
+      const params = await this.fetchRazorpayParams(userId, orderId);
+      if (!isChangePayRecord(params)) {
         throw new HttpException(FOOD_MESSAGES.RAZORPAY_PARAMS_MISSING, HttpStatus.BAD_REQUEST);
       }
       const ticket = randomUUID();
       const payload: RazorpayCheckoutTicket = { orderId, params };
       await this.redis.set(`${RAZORPAY_CHECKOUT_CACHE_KEY_PREFIX}${ticket}`, payload, RAZORPAY_CHECKOUT_TTL_SECONDS);
-      return {
+      return FoodMapper.toRazorpayCheckoutSessionResponse(
         ticket,
         orderId,
-        checkoutPath: `${RAZORPAY_CHECKOUT_PAGE_PATH_PREFIX}${ticket}`,
+        `${RAZORPAY_CHECKOUT_PAGE_PATH_PREFIX}${ticket}`,
         params,
-      };
+      );
     } catch (error) {
       rethrowServiceError(
         error,
@@ -441,7 +477,7 @@ export class FoodService {
     }
   }
 
-  async claimCodPayment(userId: string, orderId: string) {
+  async claimCodPayment(userId: string, orderId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is claiming COD payment for order ${orderId}`);
       const vendorJwt = await this.vendorJwt(userId);
@@ -460,7 +496,7 @@ export class FoodService {
     }
   }
 
-  async cancelCheckout(userId: string, orderId: string) {
+  async cancelCheckout(userId: string, orderId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is cancelling checkout for order ${orderId}`);
       const vendorJwt = await this.vendorJwt(userId);
@@ -472,6 +508,24 @@ export class FoodService {
       });
     } catch (error) {
       rethrowServiceError(error, this.logger, `FoodService.cancelCheckout orderId=${orderId} userId=${userId}`, "Could not cancel the checkout");
+    }
+  }
+
+  private async fetchRazorpayParams(userId: string, orderId: string): Promise<ChangePayRecord | null> {
+    try {
+      this.logger.debug(`Fetching ChangePay Razorpay params for order ${orderId} user ${userId}`);
+      const vendorJwt = await this.vendorJwt(userId);
+      return await this.changepay.request<ChangePayRecord | null>({
+        path: `/api/v1/orders/${orderId}/razorpay`,
+        vendorJwt,
+      });
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `FoodService.fetchRazorpayParams orderId=${orderId} userId=${userId}`,
+        "Could not load the payment details",
+      );
     }
   }
 

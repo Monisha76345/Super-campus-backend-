@@ -1,9 +1,10 @@
 import { ApiPropertyOptional } from "@nestjs/swagger";
 import { IsOptional, IsString } from "class-validator";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { SportType } from "../../entity/enums/sport-type.enum";
 import { VenueType } from "../../entity/enums/venue-type.enum";
 
-export class QueryFacilitiesDto {
+export class QueryFacilitiesDto extends PaginationQueryDto {
   @ApiPropertyOptional({ enum: SportType })
   @IsOptional()
   @IsString({ message: "sportType must be text" })

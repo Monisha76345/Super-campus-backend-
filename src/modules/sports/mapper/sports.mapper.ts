@@ -51,11 +51,7 @@ export class SportsMapper {
       maxPlayers: row.maxPlayers,
       isActive: row.isActive,
       createdAt: toIsoDateTime(row.createdAt),
-      createdBy: row.createdBy,
       updatedAt: toIsoDateTime(row.updatedAt),
-      updatedBy: row.updatedBy,
-      deletedAt: toIsoDateTime(row.deletedAt),
-      deletedBy: row.deletedBy,
     };
   }
 
@@ -79,11 +75,7 @@ export class SportsMapper {
       cancellationReason: row.cancellationReason,
       qrToken: row.qrToken,
       createdAt: toIsoDateTime(row.createdAt),
-      createdBy: row.createdBy,
       updatedAt: toIsoDateTime(row.updatedAt),
-      updatedBy: row.updatedBy,
-      deletedAt: toIsoDateTime(row.deletedAt),
-      deletedBy: row.deletedBy,
       facilityName: row.facilityName,
       sportType: row.sportType,
       venueType: row.venueType,
@@ -103,11 +95,7 @@ export class SportsMapper {
       qrToken: row.qrToken,
       joinedAt: toIsoDateTime(row.joinedAt),
       createdAt: toIsoDateTime(row.createdAt),
-      createdBy: row.createdBy,
       updatedAt: toIsoDateTime(row.updatedAt),
-      updatedBy: row.updatedBy,
-      deletedAt: toIsoDateTime(row.deletedAt),
-      deletedBy: row.deletedBy,
     };
   }
 
@@ -121,11 +109,7 @@ export class SportsMapper {
       endTime: row.endTime,
       reason: row.reason,
       createdAt: toIsoDateTime(row.createdAt),
-      createdBy: row.createdBy,
       updatedAt: toIsoDateTime(row.updatedAt),
-      updatedBy: row.updatedBy,
-      deletedAt: toIsoDateTime(row.deletedAt),
-      deletedBy: row.deletedBy,
     };
   }
 

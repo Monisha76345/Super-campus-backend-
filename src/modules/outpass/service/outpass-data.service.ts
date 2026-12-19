@@ -1,7 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import { PageWindow } from "src/core/common/types/pagination.types";
 import { DbClientService } from "src/core/database/db-client.service";
-import { ADMIN_OUTPASS_LIST_LIMIT } from "../constants/outpass.constants";
 import { OutpassRequest } from "../entity/outpass.model";
 import { OutpassRepository } from "../repository/outpass.repository";
 
@@ -39,26 +39,26 @@ export class OutpassDataService {
     }
   }
 
-  async findByStudentId(namespace: string, studentId: string): Promise<OutpassRequest[]> {
+  async findPageByStudentId(namespace: string, studentId: string, window: PageWindow): Promise<[OutpassRequest[], number]> {
     try {
-      this.logger.debug(`Finding outpasses of student ${studentId} on ${namespace}`);
-      return await (await this.repo(namespace)).findByStudentId(studentId);
+      this.logger.debug(`Finding outpasses of student ${studentId} on ${namespace} (skip=${window.skip}, take=${window.take})`);
+      return await (await this.repo(namespace)).findPageByStudentId(studentId, window);
     } catch (error) {
       rethrowServiceError(
         error,
         this.logger,
-        `OutpassDataService.findByStudentId studentId=${studentId} namespace=${namespace}`,
+        `OutpassDataService.findPageByStudentId studentId=${studentId} namespace=${namespace}`,
         "Could not load your outpass requests",
       );
     }
   }
 
-  async findAll(namespace: string, limit = ADMIN_OUTPASS_LIST_LIMIT): Promise<OutpassRequest[]> {
+  async findPage(namespace: string, window: PageWindow): Promise<[OutpassRequest[], number]> {
     try {
-      this.logger.debug(`Finding latest ${limit} outpasses on ${namespace}`);
-      return await (await this.repo(namespace)).findAll(limit);
+      this.logger.debug(`Finding outpasses on ${namespace} (skip=${window.skip}, take=${window.take})`);
+      return await (await this.repo(namespace)).findPage(window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `OutpassDataService.findAll limit=${limit} namespace=${namespace}`, "Could not load the outpass requests");
+      rethrowServiceError(error, this.logger, `OutpassDataService.findPage namespace=${namespace}`, "Could not load the outpass requests");
     }
   }
 

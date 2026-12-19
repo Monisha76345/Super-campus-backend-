@@ -1,16 +1,16 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
+import { getAuditContext } from "src/core/audit/audit-context";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { paginated } from "src/core/common/http/paginated";
+import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import type { PaginatedResult } from "src/core/common/types/pagination.types";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { ConnectService } from "src/modules/connect/service/connect.service";
-import {
-  FEED_DEFAULT_LIMIT,
-  FEED_DEFAULT_PAGE,
-  POST_DELETE_FORBIDDEN_MESSAGE,
-  POST_NOT_FOUND_MESSAGE,
-} from "../constants/community.constants";
+import { UserDirectoryService } from "src/modules/user/service/user-directory.service";
+import { POST_DELETE_FORBIDDEN_MESSAGE, POST_NOT_FOUND_MESSAGE } from "../constants/community.constants";
 import { AddCommentDto } from "../dto/request/add-comment.req.dto";
 import { CreatePostDto } from "../dto/request/create-post.req.dto";
 import { PostQueryDto } from "../dto/request/post-query.req.dto";
@@ -41,6 +41,7 @@ export class CommunityService {
     private readonly data: CommunityDataService,
     private readonly tenantContext: TenantContextService,
     private readonly connect: ConnectService,
+    private readonly userDirectory: UserDirectoryService,
   ) {}
 
   async createPost(user: JwtPayload, dto: CreatePostDto): Promise<CommunityPostResDto> {
@@ -74,17 +75,17 @@ export class CommunityService {
     }
   }
 
-  async getFeed(user: JwtPayload, query: PostQueryDto): Promise<CommunityPostResDto[]> {
+  async getFeed(user: JwtPayload, query: PostQueryDto): Promise<PaginatedResult<CommunityPostResDto>> {
     try {
       this.logger.debug(`User ${user.sub} is loading the community feed query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const limit = query.limit || FEED_DEFAULT_LIMIT;
-      const page = query.page || FEED_DEFAULT_PAGE;
-      const offset = (page - 1) * limit;
-
       const filter = await this.buildFeedFilter(query.tab, user.sub);
-      const posts = await this.data.findFeedPosts(namespace, limit, offset, filter);
-      return posts.map((post) => CommunityMapper.toResponse(post, user.sub));
+      const [posts, total] = await this.data.findFeedPostsPage(namespace, filter, toPageWindow(query));
+      return paginated(posts.map((post) => CommunityMapper.toResponse(post, user.sub)), {
+        page: query.page,
+        limit: query.limit,
+        total,
+      });
     } catch (error) {
       rethrowServiceError(error, this.logger, `CommunityService.getFeed userId=${user.sub} tab=${query.tab}`, "Could not load the feed");
     }
@@ -188,7 +189,8 @@ export class CommunityService {
         throw new HttpException(POST_DELETE_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
       }
 
-      await this.data.softDelete(namespace, postId, user.sub);
+      const actorId = getAuditContext().userId ?? user.sub;
+      await this.data.softDelete(namespace, postId, actorId);
       this.logger.log(`Soft deleted community post ${postId} by ${user.sub}`);
     } catch (error) {
       rethrowServiceError(error, this.logger, `CommunityService.deletePost postId=${postId} userId=${user.sub}`, "Could not delete the post");
@@ -211,8 +213,9 @@ export class CommunityService {
   private async findAuthorDirectoryInfo(namespace: string, userId: string): Promise<AuthorDirectoryInfo | null> {
     try {
       this.logger.debug(`Loading directory info for author ${userId} in namespace ${namespace}`);
-      const account = await this.data.findAuthorAccount(namespace, userId);
-      return account ? buildAuthorDirectoryInfo(account) : null;
+      const profiles = await this.userDirectory.findUserDirectoryProfiles(namespace, [userId]);
+      const account = profiles.find((profile) => profile.userId === userId);
+      return account ? buildAuthorDirectoryInfo({ loginId: account.loginId, directory: account.directory }) : null;
     } catch (error) {
       rethrowServiceError(error, this.logger, `CommunityService.findAuthorDirectoryInfo userId=${userId} namespace=${namespace}`, "Could not load the post author");
     }

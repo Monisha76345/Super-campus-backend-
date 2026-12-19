@@ -1,4 +1,5 @@
 import { EntityManager, In } from "typeorm";
+import { PageWindow } from "src/core/common/types/pagination.types";
 import { MarketplaceStatus } from "../entity/enums/marketplace-status.enum";
 import { MarketplaceItem } from "../entity/marketplace-item.model";
 import { MarketplaceItemLike } from "../entity/marketplace-like.model";
@@ -17,11 +18,12 @@ export class MarketplaceRepository {
     });
   }
 
-  async findAll(options?: MarketplaceListFilters): Promise<MarketplaceItem[]> {
+  async findPage(options: MarketplaceListFilters, window: PageWindow): Promise<[MarketplaceItem[], number]> {
     const qb = this.manager
       .getRepository(MarketplaceItem)
       .createQueryBuilder("item")
-      .orderBy("item.createdAt", "DESC");
+      .orderBy("item.createdAt", "DESC")
+      .addOrderBy("item.id", "DESC");
 
     if (options?.status) {
       qb.andWhere("item.status = :status", { status: options.status });
@@ -66,33 +68,39 @@ export class MarketplaceRepository {
       );
     }
 
-    return qb.getMany();
+    return qb.skip(window.skip).take(window.take).getManyAndCount();
   }
 
-  async findMyItems(sellerId: string): Promise<MarketplaceItem[]> {
+  async findMyItemsPage(sellerId: string, window: PageWindow): Promise<[MarketplaceItem[], number]> {
     return this.manager
       .getRepository(MarketplaceItem)
       .createQueryBuilder("item")
       .where("item.sellerId = :sellerId", { sellerId })
       .orderBy("item.createdAt", "DESC")
-      .getMany();
+      .addOrderBy("item.id", "DESC")
+      .skip(window.skip)
+      .take(window.take)
+      .getManyAndCount();
   }
 
-  async findPending(): Promise<MarketplaceItem[]> {
+  async findPendingPage(window: PageWindow): Promise<[MarketplaceItem[], number]> {
     return this.manager
       .getRepository(MarketplaceItem)
       .createQueryBuilder("item")
       .where("item.status = :status", { status: MarketplaceStatus.PENDING_APPROVAL })
       .orderBy("item.createdAt", "DESC")
-      .getMany();
+      .addOrderBy("item.id", "DESC")
+      .skip(window.skip)
+      .take(window.take)
+      .getManyAndCount();
   }
 
   async softDelete(id: string, actorId: string): Promise<void> {
-    const item = await this.findById(id);
-    if (!item) return;
-    item.deletedBy = actorId;
-    item.deletedAt = new Date();
-    await this.manager.getRepository(MarketplaceItem).save(item);
+    await this.manager.getRepository(MarketplaceItem).update(id, {
+      deletedBy: actorId,
+      updatedBy: actorId,
+    });
+    await this.manager.getRepository(MarketplaceItem).softDelete(id);
   }
 
   async findLike(itemId: string, userId: string): Promise<MarketplaceItemLike | null> {

@@ -1,11 +1,17 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
+import { paginated } from "src/core/common/http/paginated";
+import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import type { PageWindow, PaginatedResult } from "src/core/common/types/pagination.types";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
 import { NotificationService } from "src/modules/notification/service/notification.service";
+import { UserDirectoryService } from "src/modules/user/service/user-directory.service";
+import type { DirectoryPersonSummary } from "src/modules/user/types/user-directory.types";
 import { ConnectDataService } from "./connect-data.service";
 import {
   CLUB_FOUNDER_DEFAULT_DEPARTMENT,
@@ -27,10 +33,11 @@ import { CampusClub } from "../entity/campus-club.model";
 import { ConnectionAction } from "../entity/enums/connection-action.enum";
 import { ConnectionStatus } from "../entity/enums/connection-status.enum";
 import { MemberConnectionStatus } from "../entity/enums/member-connection-status.enum";
-import { OpportunityType } from "../entity/enums/opportunity-type.enum";
 import { CreateEventReqDto } from "../dto/request/create-event.req.dto";
 import { CreateClubReqDto } from "../dto/request/create-club.req.dto";
 import { CreateOpportunityReqDto } from "../dto/request/create-opportunity.req.dto";
+import { MemberListQueryDto } from "../dto/request/member-list-query.req.dto";
+import { OpportunityListQueryDto } from "../dto/request/opportunity-list-query.req.dto";
 import { CampusEventResDto } from "../dto/response/campus-event.res.dto";
 import { CampusClubResDto } from "../dto/response/campus-club.res.dto";
 import { CampusOpportunityResDto } from "../dto/response/campus-opportunity.res.dto";
@@ -45,17 +52,20 @@ import {
   resolveMemberConnectionStatus,
 } from "../helpers/connect-format.helper";
 import {
+  attachConnectionMembers,
   buildCreatorProfileMap,
   buildMemberSearchFilter,
+  toMemberRecord,
+  toMemberRecords,
   toPlacementAdminProfile,
 } from "../helpers/connect-member.helper";
 import { ConnectMapper } from "../mapper/connect.mapper";
-import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
 import { CampusConnection } from "../entity/campus-connection.model";
 import type {
   ClubMemberItem,
   ConnectionLookup,
-  MemberSearchOptions,
+  ConnectionMemberRecord,
+  MemberRecord,
 } from "../types/connect.types";
 
 @Injectable()
@@ -66,14 +76,19 @@ export class ConnectService {
     private readonly data: ConnectDataService,
     private readonly tenantContext: TenantContextService,
     private readonly notifications: NotificationService,
+    private readonly userDirectory: UserDirectoryService,
   ) {}
 
-  async getEvents(): Promise<CampusEventResDto[]> {
+  async getEvents(query: PaginationQueryDto): Promise<PaginatedResult<CampusEventResDto>> {
     try {
-      this.logger.debug("Loading campus events");
+      this.logger.debug(`Loading campus events query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.data.findEvents(namespace);
-      return list.map((event) => ConnectMapper.toEventResponse(event));
+      const [events, total] = await this.data.findEventsPage(namespace, toPageWindow(query));
+      return paginated(events.map((event) => ConnectMapper.toEventResponse(event)), {
+        page: query.page,
+        limit: query.limit,
+        total,
+      });
     } catch (error) {
       rethrowServiceError(error, this.logger, "ConnectService.getEvents", "Could not load events");
     }
@@ -104,12 +119,16 @@ export class ConnectService {
     }
   }
 
-  async getClubs(userId?: string): Promise<CampusClubResDto[]> {
+  async getClubs(query: PaginationQueryDto, userId?: string): Promise<PaginatedResult<CampusClubResDto>> {
     try {
-      this.logger.debug(`User ${userId} is loading campus clubs`);
+      this.logger.debug(`User ${userId} is loading campus clubs query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.loadActiveClubs(namespace);
-      return list.map((club) => this.toClubResponse(club, userId));
+      const [clubs, total] = await this.loadActiveClubsPage(namespace, toPageWindow(query));
+      return paginated(clubs.map((club) => this.toClubResponse(club, userId)), {
+        page: query.page,
+        limit: query.limit,
+        total,
+      });
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectService.getClubs userId=${userId}`, "Could not load clubs");
     }
@@ -216,20 +235,21 @@ export class ConnectService {
     }
   }
 
-  async getOpportunities(type?: OpportunityType): Promise<CampusOpportunityResDto[]> {
+  async getOpportunities(query: OpportunityListQueryDto): Promise<PaginatedResult<CampusOpportunityResDto>> {
     try {
-      this.logger.debug(`Loading opportunities type=${type}`);
+      this.logger.debug(`Loading opportunities query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.data.findOpportunities(namespace, type);
+      const [list, total] = await this.data.findOpportunitiesPage(namespace, query.type, toPageWindow(query));
       const userIds = Array.from(new Set(list.map((o) => o.createdBy).filter((id) => !isSystemCreator(id))));
-      const creatorRecords = await this.data.findCreatorRecords(namespace, userIds);
-      const creatorMap = buildCreatorProfileMap(creatorRecords);
-      const adminRecord = await this.data.findPlacementAdminRecord(namespace, PLACEMENT_ADMIN_ROLES, PLACEMENT_ADMIN_LOOKUP_LIMIT);
-      const defaultAdmin = toPlacementAdminProfile(adminRecord);
+      const creatorProfiles = await this.userDirectory.findUserDirectoryProfiles(namespace, userIds);
+      const creatorMap = buildCreatorProfileMap(toMemberRecords(creatorProfiles));
+      const adminProfile = await this.userDirectory.findFirstMemberWithRoles(namespace, PLACEMENT_ADMIN_ROLES, PLACEMENT_ADMIN_LOOKUP_LIMIT);
+      const defaultAdmin = toPlacementAdminProfile(adminProfile);
 
-      return list.map((o) => ConnectMapper.toListedOpportunityResponse(o, creatorMap.get(o.createdBy), defaultAdmin));
+      const items = list.map((o) => ConnectMapper.toListedOpportunityResponse(o, creatorMap.get(o.createdBy), defaultAdmin));
+      return paginated(items, { page: query.page, limit: query.limit, total });
     } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectService.getOpportunities type=${type}`, "Could not load opportunities");
+      rethrowServiceError(error, this.logger, `ConnectService.getOpportunities type=${query.type}`, "Could not load opportunities");
     }
   }
 
@@ -252,8 +272,8 @@ export class ConnectService {
 
       const opportunity = ConnectMapper.toOpportunityEntity(body, userId, fullDescription, deadlineDate);
       const saved = await this.data.createOpportunity(namespace, opportunity);
-      const creatorRecords = await this.data.findCreatorRecords(namespace, [userId]);
-      const creator = buildCreatorProfileMap(creatorRecords).get(userId);
+      const creatorProfiles = await this.userDirectory.findUserDirectoryProfiles(namespace, [userId]);
+      const creator = buildCreatorProfileMap(toMemberRecords(creatorProfiles)).get(userId);
 
       return ConnectMapper.toOpportunityResponse(saved, creator);
     } catch (error) {
@@ -262,29 +282,34 @@ export class ConnectService {
   }
 
   async getMembers(
+    query: MemberListQueryDto,
     currentUserId?: string,
-    options?: MemberSearchOptions,
-  ): Promise<ConnectMemberResDto[]> {
+  ): Promise<PaginatedResult<ConnectMemberResDto>> {
     try {
-      this.logger.debug(`User ${currentUserId} is searching members options=${JSON.stringify(redactSecrets(options ?? {}))}`);
+      this.logger.debug(`User ${currentUserId} is searching members query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.data.searchMembers(namespace, buildMemberSearchFilter(options || {}));
+      const window = toPageWindow(query);
       // Exclude the current user so they never see their own profile in discovery
-      const filteredList = currentUserId
-        ? list.filter((item) => item.user.id !== currentUserId)
-        : list;
+      const page = await this.userDirectory.searchDirectoryMembersPage(namespace, {
+        ...buildMemberSearchFilter({ role: query.role, batch: query.batch, query: query.q }),
+        excludeUserId: currentUserId,
+        skip: window.skip,
+        take: window.take,
+      });
+      const records = toMemberRecords(page.profiles);
 
       const connectionMap = currentUserId
         ? await this.loadConnectionLookup(namespace, currentUserId)
         : new Map<string, ConnectionLookup>();
 
-      return filteredList.map((record) => {
-        const connInfo = connectionMap.get(record.user.id);
+      const items = records.map((record) => {
+        const connInfo = connectionMap.get(record.userId);
         const status = connInfo
           ? resolveMemberConnectionStatus(connInfo.status, connInfo.isRequester)
           : MemberConnectionStatus.NONE;
         return ConnectMapper.toMemberResponse(record, status, connInfo?.connectionId ?? null);
       });
+      return paginated(items, { page: query.page, limit: query.limit, total: page.total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectService.getMembers userId=${currentUserId}`, "Could not load members");
     }
@@ -297,7 +322,7 @@ export class ConnectService {
     try {
       this.logger.debug(`User ${currentUserId} is loading member ${targetUserId}`);
       const namespace = this.tenantContext.getTenantId();
-      const member = await this.data.findMemberById(namespace, targetUserId);
+      const member = await this.findMember(namespace, targetUserId);
       if (!member) {
         throw new HttpException(CONNECT_MESSAGES.MEMBER_NOT_FOUND, HttpStatus.NOT_FOUND);
       }
@@ -333,7 +358,7 @@ export class ConnectService {
         throw new HttpException(CONNECT_MESSAGES.CANNOT_CONNECT_SELF, HttpStatus.BAD_REQUEST);
       }
 
-      const target = await this.data.findMemberById(namespace, receiverId);
+      const target = await this.findMember(namespace, receiverId);
       if (!target) {
         throw new HttpException(CONNECT_MESSAGES.TARGET_MEMBER_NOT_FOUND, HttpStatus.NOT_FOUND);
       }
@@ -352,7 +377,7 @@ export class ConnectService {
       const conn = ConnectMapper.toConnectionEntity(requesterId, receiverId);
       await this.data.saveConnection(namespace, conn);
 
-      const requester = await this.data.findMemberById(namespace, requesterId);
+      const requester = await this.findMember(namespace, requesterId);
       const requesterName = requester?.directory?.fullName || UNKNOWN_ACTOR_NAME;
       void this.notifications.notify({
         userIds: [receiverId],
@@ -377,12 +402,21 @@ export class ConnectService {
     }
   }
 
-  async getIncomingRequests(userId: string): Promise<IncomingConnectionResDto[]> {
+  async getIncomingRequests(userId: string, query: PaginationQueryDto): Promise<PaginatedResult<IncomingConnectionResDto>> {
     try {
-      this.logger.debug(`User ${userId} is loading incoming connection requests`);
+      this.logger.debug(`User ${userId} is loading incoming connection requests query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.data.findIncomingRequests(namespace, userId);
-      return list.map((record) => ConnectMapper.toIncomingRequestResponse(record));
+      const [requests, total] = await this.data.findPendingRequestsPageForReceiver(namespace, userId, toPageWindow(query));
+      const list = await this.attachMembers(
+        namespace,
+        requests,
+        requests.map((request) => request.requesterUserId),
+      );
+      return paginated(list.map((record) => ConnectMapper.toIncomingRequestResponse(record)), {
+        page: query.page,
+        limit: query.limit,
+        total,
+      });
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectService.getIncomingRequests userId=${userId}`, "Could not load connection requests");
     }
@@ -409,7 +443,7 @@ export class ConnectService {
       await this.data.updateConnectionStatus(namespace, connectionId, nextStatus);
 
       if (isAccepted) {
-        const accepter = await this.data.findMemberById(namespace, userId);
+        const accepter = await this.findMember(namespace, userId);
         const accepterName = accepter?.directory?.fullName || UNKNOWN_ACTOR_NAME;
         void this.notifications.notify({
           userIds: [conn.requesterUserId],
@@ -435,12 +469,21 @@ export class ConnectService {
     }
   }
 
-  async getMyConnections(userId: string): Promise<ConnectMemberResDto[]> {
+  async getMyConnections(userId: string, query: PaginationQueryDto): Promise<PaginatedResult<ConnectMemberResDto>> {
     try {
-      this.logger.debug(`User ${userId} is loading their connection network`);
+      this.logger.debug(`User ${userId} is loading their connection network query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.data.findAcceptedConnections(namespace, userId);
-      return list.map((record) => ConnectMapper.toMemberResponse(record, MemberConnectionStatus.ACCEPTED));
+      const [connections, total] = await this.data.findAcceptedConnectionsPageForUser(namespace, userId, toPageWindow(query));
+      const list = await this.attachMembers(
+        namespace,
+        connections,
+        connections.map((conn) => (conn.requesterUserId === userId ? conn.receiverUserId : conn.requesterUserId)),
+      );
+      return paginated(list.map((record) => ConnectMapper.toMemberResponse(record, MemberConnectionStatus.ACCEPTED)), {
+        page: query.page,
+        limit: query.limit,
+        total,
+      });
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectService.getMyConnections userId=${userId}`, "Could not load your connections");
     }
@@ -475,15 +518,16 @@ export class ConnectService {
     return ConnectMapper.toClubResponse(club, isJoined, members, achievements);
   }
 
-  private async loadActiveClubs(namespace: string): Promise<CampusClub[]> {
+  private async loadActiveClubsPage(namespace: string, window: PageWindow): Promise<[CampusClub[], number]> {
     try {
-      this.logger.debug(`Loading active clubs in namespace ${namespace}`);
-      const clubs = await this.data.findActiveClubs(namespace);
-      if (clubs.length > 0) return clubs;
+      this.logger.debug(`Loading active clubs in namespace ${namespace} (skip=${window.skip}, take=${window.take})`);
+      const [clubs, total] = await this.data.findActiveClubsPage(namespace, window);
+      if (total > 0) return [clubs, total];
       this.logger.log(`No active clubs in namespace ${namespace}; seeding the default clubs`);
-      return await this.data.saveClubs(namespace, ConnectMapper.toClubSeedEntities(DEFAULT_CLUBS));
+      await this.data.saveClubs(namespace, ConnectMapper.toClubSeedEntities(DEFAULT_CLUBS));
+      return await this.data.findActiveClubsPage(namespace, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `ConnectService.loadActiveClubs namespace=${namespace}`, "Could not load clubs");
+      rethrowServiceError(error, this.logger, `ConnectService.loadActiveClubsPage namespace=${namespace}`, "Could not load clubs");
     }
   }
 
@@ -504,11 +548,11 @@ export class ConnectService {
    * Directory details are best-effort: a failed lookup returns null so joining or creating
    * a club still works with fallback member details.
    */
-  private async findDirectoryBestEffort(namespace: string, userId: string): Promise<CampusDirectory | null> {
+  private async findDirectoryBestEffort(namespace: string, userId: string): Promise<DirectoryPersonSummary | null> {
     try {
       this.logger.debug(`Loading directory details of user ${userId} in namespace ${namespace}`);
       try {
-        const member = await this.data.findMemberById(namespace, userId);
+        const member = await this.findMember(namespace, userId);
         return member?.directory ?? null;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
@@ -517,6 +561,33 @@ export class ConnectService {
       }
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectService.findDirectoryBestEffort userId=${userId} namespace=${namespace}`, "Could not load your directory details");
+    }
+  }
+
+  /** Null when the user is unknown or has no directory row. */
+  private async findMember(namespace: string, userId: string): Promise<MemberRecord | null> {
+    try {
+      this.logger.debug(`Loading member ${userId} in namespace ${namespace}`);
+      const profiles = await this.userDirectory.findUserDirectoryProfiles(namespace, [userId]);
+      return toMemberRecord(profiles.find((profile) => profile.userId === userId));
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.findMember userId=${userId} namespace=${namespace}`, "Could not load the member");
+    }
+  }
+
+  /** `memberUserIds[i]` is the user shown for `connections[i]`. */
+  private async attachMembers(
+    namespace: string,
+    connections: CampusConnection[],
+    memberUserIds: string[],
+  ): Promise<ConnectionMemberRecord[]> {
+    try {
+      this.logger.debug(`Loading members of ${connections.length} connection(s) in namespace ${namespace}`);
+      if (!connections.length) return [];
+      const profiles = await this.userDirectory.findUserDirectoryProfiles(namespace, memberUserIds);
+      return attachConnectionMembers(connections, memberUserIds, profiles);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.attachMembers namespace=${namespace}`, "Could not load your connections");
     }
   }
 

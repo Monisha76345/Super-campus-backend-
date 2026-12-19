@@ -43,6 +43,7 @@ export class CommunityController {
 
   @Get("posts")
   @ApiOperation({ summary: "Get live campus community feed" })
+  @ApiResponse({ status: HttpStatus.OK, description: "One page of approved posts, newest first", type: [CommunityPostResDto] })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: COMMUNITY_API_DOCS.VALIDATION_FAILED })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: COMMUNITY_API_DOCS.SERVER_ERROR })
   async getFeed(

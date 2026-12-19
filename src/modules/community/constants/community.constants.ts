@@ -1,10 +1,6 @@
 export const POST_CONTENT_MAX_LENGTH = 2000;
 export const COMMENT_CONTENT_MAX_LENGTH = 1000;
 
-export const FEED_DEFAULT_PAGE = 1;
-export const FEED_DEFAULT_LIMIT = 20;
-export const FEED_MAX_LIMIT = 50;
-
 export const DEFAULT_AUTHOR_NAME = "Campus Member";
 export const DEFAULT_AUTHOR_ROLE = "STUDENT";
 

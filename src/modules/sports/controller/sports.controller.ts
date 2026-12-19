@@ -11,6 +11,7 @@ import {
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { AddTeammateDto } from "../dto/request/add-teammate.req.dto";
 import { CallOffDayDto } from "../dto/request/call-off-day.req.dto";
 import { CancelBookingDto } from "../dto/request/cancel-booking.req.dto";
@@ -24,14 +25,14 @@ import { ReopenDayDto } from "../dto/request/reopen-day.req.dto";
 import { UpdateFacilityTimingDto } from "../dto/request/update-facility-timing.req.dto";
 import { CallOffDayResDto } from "../dto/response/call-off-day.res.dto";
 import { FacilitySlotsResDto } from "../dto/response/facility-slots.res.dto";
-import { MySportsBookingResDto } from "../dto/response/my-sports-booking.res.dto";
 import { ReopenDayResDto } from "../dto/response/reopen-day.res.dto";
 import { SportsBookingPlayerResDto } from "../dto/response/sports-booking-player.res.dto";
 import { SportsBookingWithPlayersResDto } from "../dto/response/sports-booking-with-players.res.dto";
 import { SportsBookingResDto } from "../dto/response/sports-booking.res.dto";
-import { SportsFacilityClosureResDto } from "../dto/response/sports-facility-closure.res.dto";
 import { SportsFacilityResDto } from "../dto/response/sports-facility.res.dto";
 import { SportsService } from "../service/sports.service";
+import { MySportsBookingResDto } from "../dto/response/my-sports-booking.res.dto";
+import { SportsFacilityClosureResDto } from "../dto/response/sports-facility-closure.res.dto";
 
 @ApiTags("Sports")
 @ApiBearerAuth()
@@ -41,7 +42,7 @@ export class SportsController {
 
   @Get("facilities")
   @ApiOperation({ summary: "List all bookable campus sports facilities & courts" })
-  @ApiResponse({ status: HttpStatus.OK, description: "Facilities retrieved", type: [SportsFacilityResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "Facilities retrieved; pagination is in metadata.pagination", type: [SportsFacilityResDto] })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid query parameters" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Could not load the sports facilities" })
   async getFacilities(
@@ -97,10 +98,14 @@ export class SportsController {
 
   @Get("bookings/my")
   @ApiOperation({ summary: "Get user's court bookings with individual digital QR passes" })
-  @ApiResponse({ status: HttpStatus.OK, description: "My bookings retrieved", type: [MySportsBookingResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "My bookings retrieved; pagination is in metadata.pagination", type: [MySportsBookingResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid page or limit" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Could not load your bookings" })
-  async getMyBookings(@CurrentUser() user: JwtPayload): Promise<ApiResponseDto<MySportsBookingResDto[]>> {
-    const bookings = await this.sportsService.getMyBookings(user.sub);
+  async getMyBookings(
+    @CurrentUser() user: JwtPayload,
+    @Query() query: PaginationQueryDto,
+  ): Promise<ApiResponseDto<MySportsBookingResDto[]>> {
+    const bookings = await this.sportsService.getMyBookings(user.sub, query);
     return ApiResponseDto.success(bookings, "My bookings retrieved successfully");
   }
 
@@ -144,10 +149,11 @@ export class SportsController {
 
   @Get("open-games")
   @ApiOperation({ summary: "Discover campus games looking for players" })
-  @ApiResponse({ status: HttpStatus.OK, description: "Open games retrieved", type: [SportsBookingResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "Open games retrieved; pagination is in metadata.pagination", type: [SportsBookingResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid page or limit" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Could not load the open games" })
-  async getOpenGames(): Promise<ApiResponseDto<SportsBookingResDto[]>> {
-    const games = await this.sportsService.getOpenGames();
+  async getOpenGames(@Query() query: PaginationQueryDto): Promise<ApiResponseDto<SportsBookingResDto[]>> {
+    const games = await this.sportsService.getOpenGames(query);
     return ApiResponseDto.success(games, "Open games retrieved successfully");
   }
 
@@ -212,7 +218,7 @@ export class SportsController {
 
   @Get("admin/closures")
   @ApiOperation({ summary: "Admin: List current facility closures & called-off dates" })
-  @ApiResponse({ status: HttpStatus.OK, description: "Closures retrieved", type: [SportsFacilityClosureResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "Closures retrieved; pagination is in metadata.pagination", type: [SportsFacilityClosureResDto] })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid query parameters" })
   @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Caller is not a campus administrator" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Could not load the court closures" })
@@ -220,7 +226,7 @@ export class SportsController {
     @CurrentUser() user: JwtPayload,
     @Query() query: QueryClosuresDto,
   ): Promise<ApiResponseDto<SportsFacilityClosureResDto[]>> {
-    const closures = await this.sportsService.getClosures(user, query.facilityId, query.closureDate);
+    const closures = await this.sportsService.getClosures(user, query);
     return ApiResponseDto.success(closures, "Closures retrieved successfully");
   }
 

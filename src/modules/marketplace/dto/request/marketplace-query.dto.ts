@@ -1,10 +1,11 @@
 import { ApiPropertyOptional } from "@nestjs/swagger";
 import { IsEnum, IsOptional, IsString } from "class-validator";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { MarketplaceCategory } from "../../entity/enums/marketplace-category.enum";
 import { MarketplaceCondition } from "../../entity/enums/marketplace-condition.enum";
 import { MarketplaceStatus } from "../../entity/enums/marketplace-status.enum";
 
-export class MarketplaceQueryDto {
+export class MarketplaceQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional({ enum: MarketplaceCategory })
   @IsOptional()
   @IsString({ message: "category must be text" })

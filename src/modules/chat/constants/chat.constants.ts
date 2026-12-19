@@ -1,5 +1,4 @@
 export const PLACEMENT_OFFICER_USER_ID = "22222222-2222-4222-8222-222222222224";
-export const PLACEMENT_OFFICER_DIRECTORY_ID = "11111111-1111-4111-8111-111111111113";
 export const PLACEMENT_OFFICER_EMAIL = "campus.admin@nmit.ac.in";
 export const PLACEMENT_OFFICER_ALIASES: readonly string[] = ["system", "placement-officer"];
 export const PLACEMENT_CELL_NAME = "Placement & Career Cell";
@@ -21,8 +20,6 @@ export const DIRECT_CHAT_PARTICIPANT_COUNT = 2;
 export const MIN_GROUP_PARTICIPANTS = 2;
 export const THREAD_LAST_MESSAGE_MAX_LENGTH = 480;
 export const CHAT_NOTIFICATION_BODY_MAX_LENGTH = 140;
-export const DIRECTORY_SEARCH_LIMIT = 50;
-
 export const MEDIA_TYPE_VIDEO = "VIDEO";
 export const MEDIA_TYPE_IMAGE = "IMAGE";
 export const VIDEO_PLACEHOLDER_TEXT = "🎥 Video";

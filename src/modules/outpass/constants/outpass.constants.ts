@@ -1,7 +1,5 @@
 export const OUTPASS_CURFEW_HOUR = 22;
 
-export const ADMIN_OUTPASS_LIST_LIMIT = 100;
-
 export const DEFAULT_STUDENT_NAME = "Student";
 
 export const OUTPASS_NOT_FOUND_MESSAGE = "Outpass request not found";

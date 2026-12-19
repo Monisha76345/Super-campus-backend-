@@ -1,5 +1,5 @@
 import { EntityManager } from "typeorm";
-import { ADMIN_OUTPASS_LIST_LIMIT } from "../constants/outpass.constants";
+import { PageWindow } from "src/core/common/types/pagination.types";
 import { OutpassRequest } from "../entity/outpass.model";
 
 export class OutpassRepository {
@@ -13,17 +13,20 @@ export class OutpassRepository {
     return this.manager.getRepository(OutpassRequest).findOne({ where: { id } });
   }
 
-  findByStudentId(studentId: string): Promise<OutpassRequest[]> {
-    return this.manager.getRepository(OutpassRequest).find({
+  findPageByStudentId(studentId: string, window: PageWindow): Promise<[OutpassRequest[], number]> {
+    return this.manager.getRepository(OutpassRequest).findAndCount({
       where: { studentId },
       order: { createdAt: "DESC" },
+      skip: window.skip,
+      take: window.take,
     });
   }
 
-  findAll(limit = ADMIN_OUTPASS_LIST_LIMIT): Promise<OutpassRequest[]> {
-    return this.manager.getRepository(OutpassRequest).find({
+  findPage(window: PageWindow): Promise<[OutpassRequest[], number]> {
+    return this.manager.getRepository(OutpassRequest).findAndCount({
       order: { createdAt: "DESC" },
-      take: limit,
+      skip: window.skip,
+      take: window.take,
     });
   }
 

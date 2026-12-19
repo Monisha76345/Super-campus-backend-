@@ -1,7 +1,12 @@
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { ProjectCategory } from "../entity/enums/project-category.enum";
-import { ProjectFundingType } from "../entity/enums/project-funding-type.enum";
 import { ProjectStatus } from "../entity/enums/project-status.enum";
+import { ProjectApplication } from "../entity/project-application.model";
+import { ProjectContribution } from "../entity/project-contribution.model";
+import { ProjectMedia } from "../entity/project-media.model";
+import { ProjectSkill } from "../entity/project-skill.model";
+import { ProjectSupport } from "../entity/project-support.model";
+import { Project } from "../entity/project.model";
 
 export type ProjectMemberPayload = JwtPayload & {
   name?: string;
@@ -45,18 +50,16 @@ export interface ProjectListFilters {
   supportRequired?: string;
 }
 
-export interface FundProjectBody {
-  amount: number;
-  fundingType: ProjectFundingType;
-  notes?: string;
-  paymentMethod?: string;
-  orderId?: string;
-}
-
-export interface ApplyToProjectBody {
-  roleApplied: string;
-  supportId?: string;
-  message?: string;
+/** Project writes available inside one campus-database transaction. */
+export interface ProjectTransaction {
+  saveProject(row: Project): Promise<Project>;
+  saveSkills(skills: ProjectSkill[]): Promise<ProjectSkill[]>;
+  saveSupportNeeds(supports: ProjectSupport[]): Promise<ProjectSupport[]>;
+  saveMedia(media: ProjectMedia[]): Promise<ProjectMedia[]>;
+  saveContribution(contribution: ProjectContribution): Promise<ProjectContribution>;
+  addFunding(projectId: string, amount: number, actorId: string): Promise<void>;
+  saveApplication(application: ProjectApplication): Promise<ProjectApplication>;
+  softDeleteProject(projectId: string, actorId: string): Promise<void>;
 }
 
 export interface ProjectMemberIdentity {

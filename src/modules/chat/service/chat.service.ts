@@ -1,19 +1,33 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
+import { getAuditContext } from "src/core/audit/audit-context";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
+import { paginated } from "src/core/common/http/paginated";
+import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
+import { PaginatedResult } from "src/core/common/types/pagination.types";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
 import { NotificationService } from "src/modules/notification/service/notification.service";
+import { UserDirectoryService } from "src/modules/user/service/user-directory.service";
 import { ChatDataService } from "./chat-data.service";
 import { ChatThreadType } from "../entity/enums/chat-thread-type.enum";
 import { ChatThreadResDto, ParticipantSummaryDto } from "../dto/response/chat-thread.res.dto";
 import { ChatMessageResDto } from "../dto/response/chat-message.res.dto";
 import { SearchUserResDto } from "../dto/response/search-user.res.dto";
 import { UpdateGroupChatReqDto } from "../dto/request/update-group-chat.req.dto";
+import { SearchUsersQueryDto } from "../dto/request/search-users-query.req.dto";
 import { ChatMapper } from "../mapper/chat.mapper";
 import { getAttachmentPlaceholderText, resolveMediaType } from "../helpers/chat-format.helper";
+import {
+  buildPlacementOfficerDirectoryUser,
+  isPlacementOfficerId,
+  toChatDirectoryMembers,
+  toChatDirectoryProfileMap,
+  toChatDirectoryUser,
+} from "../helpers/chat-directory.helper";
 import {
   CHAT_ERROR_MESSAGES,
   CHAT_NOTIFICATION_BODY_MAX_LENGTH,
@@ -28,6 +42,7 @@ import {
   PLACEMENT_OFFICER_USER_ID,
   THREAD_LAST_MESSAGE_MAX_LENGTH,
 } from "../constants/chat.constants";
+import type { ChatDirectoryProfileMap, ChatDirectoryUser } from "../types/chat.types";
 
 @Injectable()
 export class ChatService {
@@ -37,29 +52,24 @@ export class ChatService {
     private readonly data: ChatDataService,
     private readonly tenantContext: TenantContextService,
     private readonly notifications: NotificationService,
+    private readonly userDirectory: UserDirectoryService,
   ) {}
 
-  async getThreads(userId: string): Promise<ChatThreadResDto[]> {
+  async getThreads(userId: string, query: PaginationQueryDto): Promise<PaginatedResult<ChatThreadResDto>> {
     try {
-      this.logger.debug(`User ${userId} is listing chat threads`);
+      this.logger.debug(`User ${userId} is listing chat threads with body ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const threads = await this.data.findThreadsForUser(namespace, userId);
-      // Direct threads only show up once a message has been sent in them.
-      const activeThreads = threads.filter(
-        (t) =>
-          t.type === ChatThreadType.GROUP ||
-          (t.lastMessageText && t.lastMessageText.trim().length > 0),
-      );
-      if (!activeThreads.length) return [];
+      const [activeThreads, total] = await this.data.findActiveThreadsPageForUser(namespace, userId, toPageWindow(query));
+      if (!activeThreads.length) return paginated([], { page: query.page, limit: query.limit, total });
 
       const allUserIds = new Set<string>();
       activeThreads.forEach((t) => {
         t.participants?.forEach((p) => allUserIds.add(p.userId));
       });
 
-      const dirMap = await this.data.findDirectoryUsersByUserIds(namespace, Array.from(allUserIds));
+      const dirMap = await this.loadDirectoryProfileMap(namespace, Array.from(allUserIds));
 
-      return activeThreads.map((thread) => {
+      const threads = activeThreads.map((thread) => {
         if (thread.type === ChatThreadType.GROUP) {
           const groupParticipants = (thread.participants || []).map((p) =>
             ChatMapper.toParticipantSummary(p.userId, dirMap.get(p.userId), DEFAULT_MEMBER_NAME),
@@ -76,6 +86,7 @@ export class ChatService {
         const recipient = ChatMapper.toParticipantSummary(otherUserId, dirMap.get(otherUserId), DEFAULT_CAMPUS_MEMBER_NAME);
         return ChatMapper.toDirectThreadListResponse(thread, recipient);
       });
+      return paginated(threads, { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `ChatService.getThreads userId=${userId}`, "Could not load your conversations");
     }
@@ -102,20 +113,21 @@ export class ChatService {
         throw new HttpException(CHAT_ERROR_MESSAGES.groupMemberRequired, HttpStatus.BAD_REQUEST);
       }
 
-      const dirMap = await this.data.findDirectoryUsersByUserIds(namespace, [userId, ...uniqueMembers]);
+      const dirMap = await this.loadDirectoryProfileMap(namespace, [userId, ...uniqueMembers]);
       if (uniqueMembers.some((id) => !dirMap.has(id))) {
         throw new HttpException(CHAT_ERROR_MESSAGES.groupMembersNotFound, HttpStatus.BAD_REQUEST);
       }
 
       const threadId = randomUUID();
       const thread = ChatMapper.toGroupThreadEntity(threadId, groupName, photoKey || null, userId);
-      await this.data.saveThread(namespace, thread);
-
       const allParticipantIds = [userId, ...uniqueMembers];
       const participants = allParticipantIds.map((participantUserId) =>
         ChatMapper.toParticipantEntity(randomUUID(), threadId, participantUserId, userId),
       );
-      await this.data.saveParticipants(namespace, participants);
+      await this.data.transaction(namespace, async (tx) => {
+        await tx.saveThread(thread);
+        await tx.saveParticipants(participants);
+      });
 
       const participantDtos = allParticipantIds.map((participantUserId) =>
         ChatMapper.toParticipantSummary(participantUserId, dirMap.get(participantUserId), DEFAULT_MEMBER_NAME),
@@ -141,7 +153,7 @@ export class ChatService {
       }
 
       const participantUserIds = (thread.participants || []).map((p) => p.userId);
-      const dirMap = await this.data.findDirectoryUsersByUserIds(namespace, participantUserIds);
+      const dirMap = await this.loadDirectoryProfileMap(namespace, participantUserIds);
 
       const participantDtos = participantUserIds.map((participantUserId) =>
         ChatMapper.toParticipantSummary(participantUserId, dirMap.get(participantUserId), DEFAULT_MEMBER_NAME),
@@ -176,6 +188,7 @@ export class ChatService {
         `User ${userId} is updating group chat ${threadId} with body ${JSON.stringify(redactSecrets(dto))}`,
       );
       const namespace = this.tenantContext.getTenantId();
+      const actorId = getAuditContext().userId ?? userId;
       const thread = await this.data.findThreadById(namespace, threadId);
       if (!thread) {
         throw new HttpException(CHAT_ERROR_MESSAGES.threadNotFound, HttpStatus.NOT_FOUND);
@@ -190,40 +203,43 @@ export class ChatService {
         throw new HttpException(CHAT_ERROR_MESSAGES.notParticipant, HttpStatus.FORBIDDEN);
       }
 
-      if (dto.photoKey !== undefined) {
-        thread.photoKey = dto.photoKey;
-        thread.updatedBy = userId;
-        await this.data.saveThread(namespace, thread);
+      const cleanName = dto.name !== undefined ? dto.name.trim() : undefined;
+      if (cleanName !== undefined && !cleanName) {
+        throw new HttpException(CHAT_ERROR_MESSAGES.groupNameEmpty, HttpStatus.BAD_REQUEST);
+      }
+      if (dto.removeUserId && participants.length <= MIN_GROUP_PARTICIPANTS) {
+        throw new HttpException(CHAT_ERROR_MESSAGES.groupMinimumParticipants, HttpStatus.BAD_REQUEST);
       }
 
-      if (dto.name !== undefined) {
-        const cleanName = dto.name.trim();
-        if (!cleanName) {
-          throw new HttpException(CHAT_ERROR_MESSAGES.groupNameEmpty, HttpStatus.BAD_REQUEST);
+      const existingUserIds = new Set(participants.map((p) => p.userId));
+      const toAdd = Array.from(new Set((dto.addMemberUserIds ?? []).filter((id) => id && !existingUserIds.has(id))));
+      const removeUserId = dto.removeUserId;
+
+      await this.data.transaction(namespace, async (tx) => {
+        if (dto.photoKey !== undefined || cleanName !== undefined) {
+          if (dto.photoKey !== undefined) thread.photoKey = dto.photoKey;
+          if (cleanName !== undefined) thread.name = cleanName;
+          thread.updatedBy = userId;
+          await tx.saveThread(thread);
         }
-        thread.name = cleanName;
-        thread.updatedBy = userId;
-        await this.data.saveThread(namespace, thread);
-      }
-
-      if (dto.addMemberUserIds && dto.addMemberUserIds.length > 0) {
-        const existingUserIds = new Set(participants.map((p) => p.userId));
-        const toAdd = dto.addMemberUserIds.filter((id) => id && !existingUserIds.has(id));
 
         if (toAdd.length > 0) {
-          const newParticipants = toAdd.map((newUserId) =>
-            ChatMapper.toParticipantEntity(randomUUID(), threadId, newUserId, userId),
-          );
-          await this.data.saveParticipants(namespace, newParticipants);
+          // A removed member still owns the (threadId, userId) unique row, so re-adding restores it.
+          const restoredUserIds = await tx.findRemovedParticipantUserIds(threadId, toAdd);
+          await tx.restoreParticipants(threadId, restoredUserIds, actorId);
+          const restored = new Set(restoredUserIds);
+          const newParticipants = toAdd
+            .filter((newUserId) => !restored.has(newUserId))
+            .map((newUserId) => ChatMapper.toParticipantEntity(randomUUID(), threadId, newUserId, userId));
+          if (newParticipants.length > 0) {
+            await tx.saveParticipants(newParticipants);
+          }
         }
-      }
 
-      if (dto.removeUserId) {
-        if (participants.length <= MIN_GROUP_PARTICIPANTS) {
-          throw new HttpException(CHAT_ERROR_MESSAGES.groupMinimumParticipants, HttpStatus.BAD_REQUEST);
+        if (removeUserId) {
+          await tx.softDeleteParticipant(threadId, removeUserId, actorId);
         }
-        await this.data.removeParticipant(namespace, threadId, dto.removeUserId);
-      }
+      });
 
       return await this.getThreadDetails(userId, threadId);
     } catch (error) {
@@ -231,9 +247,11 @@ export class ChatService {
     }
   }
 
-  async getMessages(userId: string, threadId: string): Promise<ChatMessageResDto[]> {
+  async getMessages(userId: string, threadId: string, query: PaginationQueryDto): Promise<PaginatedResult<ChatMessageResDto>> {
     try {
-      this.logger.debug(`User ${userId} is loading messages of thread ${threadId}`);
+      this.logger.debug(
+        `User ${userId} is loading messages of thread ${threadId} with body ${JSON.stringify(redactSecrets(query))}`,
+      );
       const namespace = this.tenantContext.getTenantId();
       const participants = await this.data.getParticipants(namespace, threadId);
       const isMember = participants.some((p) => p.userId === userId);
@@ -243,11 +261,15 @@ export class ChatService {
 
       await this.data.markParticipantRead(namespace, threadId, userId);
 
-      const messages = await this.data.findMessagesForThread(namespace, threadId);
+      const [newestFirst, total] = await this.data.findMessagesPageForThread(namespace, threadId, toPageWindow(query));
+      const messages = newestFirst.reverse();
       const senderIds = Array.from(new Set(messages.map((m) => m.senderId)));
-      const dirMap = await this.data.findDirectoryUsersByUserIds(namespace, senderIds);
+      const dirMap = await this.loadDirectoryProfileMap(namespace, senderIds);
 
-      return messages.map((m) => ChatMapper.toMessageResponse(m, dirMap.get(m.senderId), userId));
+      return paginated(
+        messages.map((m) => ChatMapper.toMessageResponse(m, dirMap.get(m.senderId), userId)),
+        { page: query.page, limit: query.limit, total },
+      );
     } catch (error) {
       rethrowServiceError(error, this.logger, `ChatService.getMessages threadId=${threadId} userId=${userId}`, "Could not load the messages");
     }
@@ -267,7 +289,7 @@ export class ChatService {
         throw new HttpException(CHAT_ERROR_MESSAGES.cannotChatWithSelf, HttpStatus.BAD_REQUEST);
       }
 
-      const recipientUser = await this.data.findDirectoryUserById(namespace, targetRecipientId);
+      const recipientUser = await this.findDirectoryUser(namespace, targetRecipientId);
       if (!recipientUser) {
         throw new HttpException(CHAT_ERROR_MESSAGES.recipientNotFound, HttpStatus.NOT_FOUND);
       }
@@ -275,12 +297,16 @@ export class ChatService {
       let thread = await this.data.findDirectThreadBetween(namespace, userId, targetRecipientId);
       if (!thread) {
         const threadId = randomUUID();
-        thread = ChatMapper.toDirectThreadEntity(threadId, userId);
-        await this.data.saveThread(namespace, thread);
-        await this.data.saveParticipants(namespace, [
+        const newThread = ChatMapper.toDirectThreadEntity(threadId, userId);
+        const participants = [
           ChatMapper.toParticipantEntity(randomUUID(), threadId, userId, userId),
           ChatMapper.toParticipantEntity(randomUUID(), threadId, targetRecipientId, userId),
-        ]);
+        ];
+        await this.data.transaction(namespace, async (tx) => {
+          await tx.saveThread(newThread);
+          await tx.saveParticipants(participants);
+        });
+        thread = newThread;
       }
 
       const recipient = ChatMapper.toDirectoryRecipient(recipientUserId, recipientUser);
@@ -330,15 +356,17 @@ export class ChatService {
         mediaUrl || null,
         resolveMediaType(mediaUrl, mediaType),
       );
-      const savedMsg = await this.data.saveMessage(namespace, message);
+      const savedMsg = await this.data.transaction(namespace, async (tx) => {
+        const saved = await tx.saveMessage(message);
+        thread.lastMessageText = cleanContent.slice(0, THREAD_LAST_MESSAGE_MAX_LENGTH);
+        thread.lastMessageAt = new Date();
+        thread.lastSenderId = userId;
+        thread.updatedBy = userId;
+        await tx.saveThread(thread);
+        return saved;
+      });
 
-      thread.lastMessageText = cleanContent.slice(0, THREAD_LAST_MESSAGE_MAX_LENGTH);
-      thread.lastMessageAt = new Date();
-      thread.lastSenderId = userId;
-      thread.updatedBy = userId;
-      await this.data.saveThread(namespace, thread);
-
-      const userProfile = await this.data.findDirectoryUserById(namespace, userId);
+      const userProfile = await this.findDirectoryUser(namespace, userId);
       const senderName = userProfile?.directory.fullName || DEFAULT_SENDER_NAME;
 
       const recipientIds = participants.map((p) => p.userId).filter((id) => id !== userId);
@@ -362,14 +390,48 @@ export class ChatService {
     }
   }
 
-  async searchUsers(userId: string, query: string): Promise<SearchUserResDto[]> {
+  async searchUsers(userId: string, query: SearchUsersQueryDto): Promise<PaginatedResult<SearchUserResDto>> {
     try {
-      this.logger.debug(`User ${userId} is searching campus members with body ${JSON.stringify(redactSecrets({ query }))}`);
+      this.logger.debug(`User ${userId} is searching campus members with body ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const list = await this.data.searchDirectoryUsers(namespace, query, userId);
-      return list.map((result) => ChatMapper.toSearchUserResponse(result));
+      const window = toPageWindow(query);
+      const { profiles, total } = await this.userDirectory.searchDirectoryMembersPage(namespace, {
+        query: query.query?.trim() || undefined,
+        excludeUserId: userId,
+        skip: window.skip,
+        take: window.take,
+      });
+      const members = toChatDirectoryMembers(profiles).map((member) => ChatMapper.toSearchUserResponse(member));
+      return paginated(members, { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `ChatService.searchUsers userId=${userId}`, "Could not search campus members");
+    }
+  }
+
+  private async loadDirectoryProfileMap(namespace: string, userIds: string[]): Promise<ChatDirectoryProfileMap> {
+    try {
+      this.logger.debug(`Loading directory profiles of ${userIds.length} chat member(s) in namespace ${namespace}`);
+      const profiles = await this.userDirectory.findUserDirectoryProfiles(namespace, userIds);
+      return toChatDirectoryProfileMap(profiles);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ChatService.loadDirectoryProfileMap count=${userIds.length} namespace=${namespace}`,
+        "Could not load the campus members",
+      );
+    }
+  }
+
+  private async findDirectoryUser(namespace: string, userId: string): Promise<ChatDirectoryUser | null> {
+    try {
+      this.logger.debug(`Loading directory user ${userId} in namespace ${namespace}`);
+      const profiles = await this.userDirectory.findUserDirectoryProfiles(namespace, [userId]);
+      const profile = profiles[0];
+      if (profile) return toChatDirectoryUser(profile);
+      return isPlacementOfficerId(userId) ? buildPlacementOfficerDirectoryUser() : null;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ChatService.findDirectoryUser userId=${userId} namespace=${namespace}`, "Could not load the campus member");
     }
   }
 }

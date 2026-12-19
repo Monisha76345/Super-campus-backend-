@@ -27,7 +27,6 @@ export const CLUB_FOUNDER_DEFAULT_DEPARTMENT = "Campus";
 export const CLUB_FOUNDER_FALLBACK_NAME = "Campus Lead";
 export const NEW_CLUB_MEMBER_COUNT = 1;
 
-export const MEMBER_SEARCH_LIMIT = 50;
 export const MEMBER_ROLE_FILTER_ALL = "all";
 export const MEMBER_BATCH_FILTER_ALL = ["all", "all batches"];
 export const PLACEMENT_ADMIN_ROLES = [DirectoryRole.SUPER_ADMIN, DirectoryRole.CAMPUS_ADMIN, DirectoryRole.FACULTY];
@@ -70,6 +69,9 @@ export const CONNECT_MESSAGES = {
 
 export const CONNECT_API_DOCS = {
   VALIDATION_FAILED: "The request body or parameters failed validation",
+  INVALID_PAGINATION: "page or limit is not a whole number in range, or an unknown query parameter was sent",
+  INVALID_OPPORTUNITY_QUERY: "type is not INTERNSHIP or JOB, page or limit is out of range, or an unknown query parameter was sent",
+  INVALID_MEMBER_QUERY: "role, batch, or q is not text, page or limit is out of range, or an unknown query parameter was sent",
   INVALID_EVENT_TIMES: "Validation failed, the event start or end time is invalid, or the end is not after the start",
   CLUB_NOT_FOUND: "The club does not exist",
   MEMBER_NOT_FOUND: "The member does not exist",

@@ -1,5 +1,9 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { getAuditContext } from "src/core/audit/audit-context";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
+import { paginated } from "src/core/common/http/paginated";
+import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
@@ -27,17 +31,16 @@ import { CallOffDayDto } from "../dto/request/call-off-day.req.dto";
 import { CancelBookingDto } from "../dto/request/cancel-booking.req.dto";
 import { CreateBookingDto } from "../dto/request/create-booking.req.dto";
 import { CreateFacilityDto } from "../dto/request/create-facility.req.dto";
+import { QueryClosuresDto } from "../dto/request/query-closures.req.dto";
 import { QueryFacilitiesDto } from "../dto/request/query-facilities.req.dto";
 import { ReopenDayDto } from "../dto/request/reopen-day.req.dto";
 import { UpdateFacilityTimingDto } from "../dto/request/update-facility-timing.req.dto";
 import { CallOffDayResDto } from "../dto/response/call-off-day.res.dto";
 import { FacilitySlotsResDto } from "../dto/response/facility-slots.res.dto";
-import { MySportsBookingResDto } from "../dto/response/my-sports-booking.res.dto";
 import { ReopenDayResDto } from "../dto/response/reopen-day.res.dto";
 import { SportsBookingPlayerResDto } from "../dto/response/sports-booking-player.res.dto";
 import { SportsBookingWithPlayersResDto } from "../dto/response/sports-booking-with-players.res.dto";
 import { SportsBookingResDto } from "../dto/response/sports-booking.res.dto";
-import { SportsFacilityClosureResDto } from "../dto/response/sports-facility-closure.res.dto";
 import { SportsFacilityResDto } from "../dto/response/sports-facility.res.dto";
 import { BookingStatus } from "../entity/enums/booking-status.enum";
 import { PlayerRole } from "../entity/enums/player-role.enum";
@@ -50,6 +53,9 @@ import { buildSlotAvailability, findClosureCoveringSlot } from "../helpers/sport
 import { addMinutesToTime, normalizeTime, toHourMinuteKey } from "../helpers/sports-time.helper";
 import { SportsMapper } from "../mapper/sports.mapper";
 import { SportsDataService } from "./sports-data.service";
+import { MySportsBookingResDto } from "../dto/response/my-sports-booking.res.dto";
+import { PaginatedResult } from "src/core/common/types/pagination.types";
+import { SportsFacilityClosureResDto } from "../dto/response/sports-facility-closure.res.dto";
 
 @Injectable()
 export class SportsService {
@@ -62,12 +68,12 @@ export class SportsService {
   ) {}
 
   // ---------------- Facilities ----------------
-  async getFacilities(query?: QueryFacilitiesDto): Promise<SportsFacilityResDto[]> {
+  async getFacilities(query: QueryFacilitiesDto): Promise<PaginatedResult<SportsFacilityResDto>> {
     try {
-      this.logger.debug(`Listing sports facilities: ${JSON.stringify(redactSecrets(query ?? {}))}`);
+      this.logger.debug(`Listing sports facilities: ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const facilities = await this.dataService.findFacilities(namespace, query);
-      return facilities.map(SportsMapper.toFacilityResponse);
+      const [facilities, total] = await this.dataService.findFacilitiesPage(namespace, query, toPageWindow(query));
+      return paginated(facilities.map(SportsMapper.toFacilityResponse), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, "SportsService.getFacilities", "Could not load the sports facilities");
     }
@@ -176,13 +182,11 @@ export class SportsService {
         notes: dto.notes,
       });
 
-      const savedBooking = await this.dataService.saveBooking(namespace, booking);
-
       // 5. Host player entry plus any teammates selected during booking, each with an individual QR pass
       const newPlayers: SportsBookingPlayer[] = [
         SportsMapper.toPlayerEntity({
           campusId: namespace,
-          bookingId: savedBooking.id,
+          bookingId: booking.id,
           userId: user.id,
           userName: user.fullName || DEFAULT_HOST_NAME,
           userUsn: user.usn || null,
@@ -197,7 +201,7 @@ export class SportsService {
         newPlayers.push(
           SportsMapper.toPlayerEntity({
             campusId: namespace,
-            bookingId: savedBooking.id,
+            bookingId: booking.id,
             userId: teammate.userId,
             userName: teammate.userName || DEFAULT_TEAMMATE_NAME,
             userUsn: teammate.userUsn || null,
@@ -208,14 +212,15 @@ export class SportsService {
         );
       }
 
-      const playersList = await this.dataService.savePlayers(namespace, newPlayers);
-
-      if (hasTeammates) {
-        savedBooking.currentPlayersCount = playersList.length;
-        await this.dataService.saveBooking(namespace, savedBooking);
-      }
-
-      return SportsMapper.toCreatedBookingResponse(savedBooking, facility, playersList);
+      return await this.dataService.transaction(namespace, async (tx) => {
+        const savedBooking = await tx.saveBooking(booking);
+        const playersList = await tx.savePlayers(newPlayers);
+        if (hasTeammates) {
+          savedBooking.currentPlayersCount = playersList.length;
+          await tx.saveBooking(savedBooking);
+        }
+        return SportsMapper.toCreatedBookingResponse(savedBooking, facility, playersList);
+      });
     } catch (error) {
       rethrowServiceError(
         error,
@@ -263,12 +268,13 @@ export class SportsService {
         actorId: user.id,
       });
 
-      await this.dataService.savePlayer(namespace, player);
-
-      // Increment currentPlayersCount
-      booking.currentPlayersCount += 1;
-      const updatedBooking = await this.dataService.saveBooking(namespace, booking);
-      const players = await this.dataService.findPlayersByBookingId(namespace, booking.id);
+      const joined = await this.dataService.transaction(namespace, async (tx) => {
+        await tx.savePlayer(player);
+        booking.currentPlayersCount += 1;
+        const updatedBooking = await tx.saveBooking(booking);
+        const players = await tx.findPlayersByBookingId(booking.id);
+        return SportsMapper.toBookingWithPlayersResponse(updatedBooking, players);
+      });
 
       if (booking.userId !== user.id) {
         void this.notifications.notify({
@@ -282,7 +288,7 @@ export class SportsService {
         });
       }
 
-      return SportsMapper.toBookingWithPlayersResponse(updatedBooking, players);
+      return joined;
     } catch (error) {
       rethrowServiceError(
         error,
@@ -325,9 +331,12 @@ export class SportsService {
         actorId: hostUserId,
       });
 
-      const savedPlayer = await this.dataService.savePlayer(namespace, player);
-      booking.currentPlayersCount += 1;
-      await this.dataService.saveBooking(namespace, booking);
+      const savedPlayer = await this.dataService.transaction(namespace, async (tx) => {
+        const saved = await tx.savePlayer(player);
+        booking.currentPlayersCount += 1;
+        await tx.saveBooking(booking);
+        return saved;
+      });
 
       void this.notifications.notify({
         userIds: [dto.userId],
@@ -351,14 +360,14 @@ export class SportsService {
   }
 
   // ---------------- Get User's Bookings (Upcoming & Past) ----------------
-  async getMyBookings(userId: string): Promise<MySportsBookingResDto[]> {
+  async getMyBookings(userId: string, query: PaginationQueryDto): Promise<PaginatedResult<MySportsBookingResDto>> {
     try {
-      this.logger.debug(`User ${userId} is loading their court bookings`);
+      this.logger.debug(`User ${userId} is loading their court bookings: ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
       // 1. Get all player records for this user (both as host and teammate)
       const playerRecords = await this.dataService.findUserPlayerRecords(namespace, userId);
       if (!playerRecords.length) {
-        return [];
+        return paginated([], { page: query.page, limit: query.limit, total: 0 });
       }
 
       const myRecordByBookingId = new Map<string, SportsBookingPlayer>();
@@ -368,13 +377,14 @@ export class SportsService {
         }
       }
       const bookingIds = Array.from(myRecordByBookingId.keys());
-      const bookings = await this.dataService.findBookingsByIds(namespace, bookingIds);
+      const [bookings, total] = await this.dataService.findBookingsPageByIds(namespace, bookingIds, toPageWindow(query));
 
       // Map each booking with facility details and the specific user's QR pass
       const facilities = await this.dataService.findFacilities(namespace);
       const facilityMap = new Map(facilities.map((facility) => [facility.id, facility]));
 
-      const allPlayers = await this.dataService.findPlayersByBookingIds(namespace, bookingIds);
+      const pageBookingIds = bookings.map((booking) => booking.id);
+      const allPlayers = await this.dataService.findPlayersByBookingIds(namespace, pageBookingIds);
       const playersByBookingId = new Map<string, SportsBookingPlayer[]>();
       for (const player of allPlayers) {
         const bookingPlayers = playersByBookingId.get(player.bookingId) ?? [];
@@ -382,7 +392,7 @@ export class SportsService {
         playersByBookingId.set(player.bookingId, bookingPlayers);
       }
 
-      return bookings.map((booking) =>
+      const items = bookings.map((booking) =>
         SportsMapper.toMyBookingResponse(
           booking,
           facilityMap.get(booking.facilityId),
@@ -390,21 +400,23 @@ export class SportsService {
           playersByBookingId.get(booking.id) ?? [],
         ),
       );
+      return paginated(items, { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `SportsService.getMyBookings userId=${userId}`, "Could not load your bookings");
     }
   }
 
   // ---------------- Get Open Games ----------------
-  async getOpenGames(): Promise<SportsBookingResDto[]> {
+  async getOpenGames(query: PaginationQueryDto): Promise<PaginatedResult<SportsBookingResDto>> {
     try {
-      this.logger.debug("Loading open games");
+      this.logger.debug(`Loading open games: ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const openBookings = await this.dataService.findOpenGames(namespace, getTodayIsoDate());
+      const [openBookings, total] = await this.dataService.findOpenGamesPage(namespace, getTodayIsoDate(), toPageWindow(query));
       const facilities = await this.dataService.findFacilities(namespace);
       const facilityMap = new Map(facilities.map((facility) => [facility.id, facility]));
 
-      return openBookings.map((booking) => SportsMapper.toOpenGameResponse(booking, facilityMap.get(booking.facilityId)));
+      const items = openBookings.map((booking) => SportsMapper.toOpenGameResponse(booking, facilityMap.get(booking.facilityId)));
+      return paginated(items, { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, "SportsService.getOpenGames", "Could not load the open games");
     }
@@ -482,13 +494,15 @@ export class SportsService {
       const startTime = dto.startTime ? normalizeTime(dto.startTime) : CALL_OFF_DEFAULT_START_TIME;
       const endTime = dto.endTime ? normalizeTime(dto.endTime) : CALL_OFF_DEFAULT_END_TIME;
 
-      // Delete existing closure for this date first to avoid duplicates
-      await this.dataService.deleteClosuresForFacilityDate(namespace, dto.facilityId, dto.closureDate);
-
       const closures = facilities.map((facility) =>
         SportsMapper.toClosureEntity(namespace, facility.id, dto.closureDate, startTime, endTime, dto.reason, currentUser.sub),
       );
-      await this.dataService.saveClosures(namespace, closures);
+      const actorId = getAuditContext().userId ?? currentUser.sub;
+      await this.dataService.transaction(namespace, async (tx) => {
+        // Remove existing closures for this date first to avoid duplicates
+        await tx.softDeleteClosuresForFacilityDate(dto.facilityId, dto.closureDate, actorId);
+        await tx.saveClosures(closures);
+      });
 
       return {
         message: `Bookings for ${dto.closureDate} called off successfully (${facilities.length} court(s)).`,
@@ -510,7 +524,10 @@ export class SportsService {
       this.logger.debug(`User ${currentUser.sub} is reopening court bookings: ${JSON.stringify(redactSecrets(dto))}`);
       this.assertSportsAdmin(currentUser);
       const namespace = this.tenantContext.getTenantId();
-      const count = await this.dataService.deleteClosuresForFacilityDate(namespace, dto.facilityId, dto.closureDate);
+      const actorId = getAuditContext().userId ?? currentUser.sub;
+      const count = await this.dataService.transaction(namespace, (tx) =>
+        tx.softDeleteClosuresForFacilityDate(dto.facilityId, dto.closureDate, actorId),
+      );
       return {
         message: `Bookings resumed successfully for ${dto.closureDate}.`,
         reopenedCount: count,
@@ -526,15 +543,13 @@ export class SportsService {
   }
 
   // ---------------- Admin: Get Closures ----------------
-  async getClosures(currentUser: JwtPayload, facilityId?: string, closureDate?: string): Promise<SportsFacilityClosureResDto[]> {
+  async getClosures(currentUser: JwtPayload, query: QueryClosuresDto): Promise<PaginatedResult<SportsFacilityClosureResDto>> {
     try {
-      this.logger.debug(
-        `User ${currentUser.sub} is listing court closures (facility=${facilityId ?? "any"}, date=${closureDate ?? "any"})`,
-      );
+      this.logger.debug(`User ${currentUser.sub} is listing court closures: ${JSON.stringify(redactSecrets(query))}`);
       this.assertSportsAdmin(currentUser);
       const namespace = this.tenantContext.getTenantId();
-      const closures = await this.dataService.findClosures(namespace, facilityId, closureDate);
-      return closures.map(SportsMapper.toClosureResponse);
+      const [closures, total] = await this.dataService.findClosuresPage(namespace, query, toPageWindow(query));
+      return paginated(closures.map(SportsMapper.toClosureResponse), { page: query.page, limit: query.limit, total });
     } catch (error) {
       rethrowServiceError(error, this.logger, `SportsService.getClosures userId=${currentUser.sub}`, "Could not load the court closures");
     }

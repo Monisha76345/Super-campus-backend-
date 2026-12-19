@@ -3,7 +3,20 @@ import { rethrowServiceError } from "src/core/common/http/service-error";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { CreateFoodOrderReqDto } from "src/modules/food/dto/request/create-food-order.req.dto";
 import { UpdateFoodCartReqDto } from "src/modules/food/dto/request/update-cart.req.dto";
+import { FoodBusinessResDto } from "src/modules/food/dto/response/food-business.res.dto";
+import { FoodCartResDto } from "src/modules/food/dto/response/food-cart.res.dto";
+import { FoodOrderResDto } from "src/modules/food/dto/response/food-order.res.dto";
+import { FoodProductPageResDto } from "src/modules/food/dto/response/food-product-page.res.dto";
+import { FoodProductResDto } from "src/modules/food/dto/response/food-product.res.dto";
+import { FoodRazorpayParamsResDto } from "src/modules/food/dto/response/food-razorpay-params.res.dto";
+import { FoodStatusResDto } from "src/modules/food/dto/response/food-status.res.dto";
 import { FoodService } from "src/modules/food/service/food.service";
+import {
+  ChangePayPassthroughPayload,
+  FoodBusinessListResult,
+  FoodOrderListResult,
+  FoodProductListResult,
+} from "src/modules/food/types/food.types";
 
 @Injectable()
 export class StoreService {
@@ -11,11 +24,16 @@ export class StoreService {
 
   constructor(private readonly food: FoodService) {}
 
-  status() {
+  status(): FoodStatusResDto {
     return this.food.status();
   }
 
-  async listBusinesses(userId: string, searchQuery: string | undefined, page: number, pageSize: number) {
+  async listBusinesses(
+    userId: string,
+    searchQuery: string | undefined,
+    page: number,
+    pageSize: number,
+  ): Promise<FoodBusinessListResult> {
     try {
       this.logger.debug(`User ${userId} is listing store businesses search=${searchQuery ?? ""} page=${page} pageSize=${pageSize}`);
       return await this.food.listBusinesses(userId, searchQuery, page, pageSize);
@@ -24,7 +42,7 @@ export class StoreService {
     }
   }
 
-  async getBusiness(userId: string, businessId: string) {
+  async getBusiness(userId: string, businessId: string): Promise<FoodBusinessResDto> {
     try {
       this.logger.debug(`User ${userId} is loading store ${businessId}`);
       return await this.food.getBusiness(userId, businessId);
@@ -33,7 +51,7 @@ export class StoreService {
     }
   }
 
-  async getBusinessOpen(userId: string, businessId: string) {
+  async getBusinessOpen(userId: string, businessId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is checking if store ${businessId} is open`);
       return await this.food.getBusinessOpen(userId, businessId);
@@ -47,7 +65,7 @@ export class StoreService {
     }
   }
 
-  async listCategories(userId: string, businessId: string) {
+  async listCategories(userId: string, businessId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is listing categories of store ${businessId}`);
       return await this.food.listCategories(userId, businessId);
@@ -56,7 +74,13 @@ export class StoreService {
     }
   }
 
-  async listProducts(userId: string, businessId: string, page: number, pageSize: number, filter?: string) {
+  async listProducts(
+    userId: string,
+    businessId: string,
+    page: number,
+    pageSize: number,
+    filter?: string,
+  ): Promise<FoodProductPageResDto> {
     try {
       this.logger.debug(
         `User ${userId} is listing products of store ${businessId} page=${page} pageSize=${pageSize} filter=${filter ?? ""}`,
@@ -67,7 +91,13 @@ export class StoreService {
     }
   }
 
-  async listCategoryProducts(userId: string, businessId: string, categoryId: number, page: number, pageSize: number) {
+  async listCategoryProducts(
+    userId: string,
+    businessId: string,
+    categoryId: number,
+    page: number,
+    pageSize: number,
+  ): Promise<FoodProductListResult> {
     try {
       this.logger.debug(
         `User ${userId} is listing products of category ${categoryId} in store ${businessId} page=${page} pageSize=${pageSize}`,
@@ -83,7 +113,7 @@ export class StoreService {
     }
   }
 
-  async getProduct(userId: string, businessId: string, productId: number) {
+  async getProduct(userId: string, businessId: string, productId: number): Promise<FoodProductResDto> {
     try {
       this.logger.debug(`User ${userId} is loading product ${productId} of store ${businessId}`);
       return await this.food.getProduct(userId, businessId, productId);
@@ -97,7 +127,7 @@ export class StoreService {
     }
   }
 
-  async updateCart(userId: string, body: UpdateFoodCartReqDto) {
+  async updateCart(userId: string, body: UpdateFoodCartReqDto): Promise<FoodCartResDto> {
     try {
       this.logger.debug(`User ${userId} is updating the store cart body=${JSON.stringify(redactSecrets(body))}`);
       return await this.food.updateCart(userId, body);
@@ -106,7 +136,7 @@ export class StoreService {
     }
   }
 
-  async getCart(userId: string) {
+  async getCart(userId: string): Promise<FoodCartResDto> {
     try {
       this.logger.debug(`User ${userId} is loading the store cart`);
       return await this.food.getCart(userId);
@@ -115,7 +145,7 @@ export class StoreService {
     }
   }
 
-  async clearCart(userId: string) {
+  async clearCart(userId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is clearing the store cart`);
       return await this.food.clearCart(userId);
@@ -124,7 +154,7 @@ export class StoreService {
     }
   }
 
-  async createOrder(userId: string, body: CreateFoodOrderReqDto) {
+  async createOrder(userId: string, body: CreateFoodOrderReqDto): Promise<FoodOrderResDto> {
     try {
       this.logger.debug(`User ${userId} is placing a store order body=${JSON.stringify(redactSecrets(body))}`);
       return await this.food.createOrder(userId, body);
@@ -133,7 +163,7 @@ export class StoreService {
     }
   }
 
-  async listOrders(userId: string, page: number, pageSize: number) {
+  async listOrders(userId: string, page: number, pageSize: number): Promise<FoodOrderListResult> {
     try {
       this.logger.debug(`User ${userId} is listing store orders page=${page} pageSize=${pageSize}`);
       return await this.food.listOrders(userId, page, pageSize);
@@ -142,7 +172,7 @@ export class StoreService {
     }
   }
 
-  async getOrder(userId: string, orderId: string) {
+  async getOrder(userId: string, orderId: string): Promise<FoodOrderResDto> {
     try {
       this.logger.debug(`User ${userId} is loading store order ${orderId}`);
       return await this.food.getOrder(userId, orderId);
@@ -151,7 +181,7 @@ export class StoreService {
     }
   }
 
-  async getRazorpayParams(userId: string, orderId: string) {
+  async getRazorpayParams(userId: string, orderId: string): Promise<FoodRazorpayParamsResDto> {
     try {
       this.logger.debug(`User ${userId} is loading Razorpay params for store order ${orderId}`);
       return await this.food.getRazorpayParams(userId, orderId);
@@ -165,7 +195,7 @@ export class StoreService {
     }
   }
 
-  async claimCodPayment(userId: string, orderId: string) {
+  async claimCodPayment(userId: string, orderId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is claiming COD payment for store order ${orderId}`);
       return await this.food.claimCodPayment(userId, orderId);
@@ -179,7 +209,7 @@ export class StoreService {
     }
   }
 
-  async cancelCheckout(userId: string, orderId: string) {
+  async cancelCheckout(userId: string, orderId: string): Promise<ChangePayPassthroughPayload> {
     try {
       this.logger.debug(`User ${userId} is cancelling checkout for store order ${orderId}`);
       return await this.food.cancelCheckout(userId, orderId);

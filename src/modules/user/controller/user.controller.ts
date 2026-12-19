@@ -19,16 +19,15 @@ import { ROLES } from "src/core/common/constants/roles";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { Roles } from "src/core/common/decorators/roles.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { XLSX_MIME } from "../constants/directory-import.constants";
-import { DEFAULT_PAGE, DEFAULT_PAGE_LIMIT, UPLOAD_MAX_BYTES } from "../constants/user.constants";
+import { UPLOAD_MAX_BYTES } from "../constants/user.constants";
 import { DeleteAccountReqDto } from "../dto/request/delete-account.req.dto";
-import { PageQueryDto } from "../dto/request/page-query.req.dto";
 import { SetHosteliteReqDto } from "../dto/request/set-hostelite.req.dto";
 import { SetParentPhoneReqDto } from "../dto/request/set-parent-phone.req.dto";
 import { DeleteAccountResDto } from "../dto/response/delete-account.res.dto";
 import { DirectoryResDto } from "../dto/response/directory.res.dto";
 import { ImportBatchResDto } from "../dto/response/import-batch.res.dto";
-import { PendingAlumniPageResDto } from "../dto/response/pending-alumni.res.dto";
 import { ThemeResDto } from "../dto/response/theme.res.dto";
 import { UpdateThemeReqDto } from "../dto/request/update-theme.req.dto";
 import { UserService } from "../service/user.service";
@@ -154,10 +153,14 @@ export class UserController {
   @Get("alumni/pending")
   @Roles(ROLES.CAMPUS_ADMIN, ROLES.SUPER_ADMIN)
   @ApiOperation({ summary: "List alumni waiting for approval" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Pending alumni retrieved; pagination is in metadata.pagination", type: [DirectoryResDto] })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "page or limit is not a valid number" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Pending alumni could not be loaded" })
-  async pendingAlumni(@Query() query: PageQueryDto): Promise<ApiResponseDto<PendingAlumniPageResDto>> {
-    const result = await this.userService.listPendingAlumni(query.page ?? DEFAULT_PAGE, query.limit ?? DEFAULT_PAGE_LIMIT);
+  async pendingAlumni(
+    @CurrentUser() user: JwtPayload,
+    @Query() query: PaginationQueryDto,
+  ): Promise<ApiResponseDto<DirectoryResDto[]>> {
+    const result = await this.userService.listPendingAlumni(user.sub, query);
     return ApiResponseDto.success(result, "Success");
   }
 

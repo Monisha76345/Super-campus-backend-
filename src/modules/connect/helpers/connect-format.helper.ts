@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
+import type { DirectoryPersonSummary } from "src/modules/user/types/user-directory.types";
 import {
   ACHIEVEMENT_BULLET_PATTERN,
   ACHIEVEMENT_ID_PREFIX,
@@ -42,7 +42,7 @@ export function formatEventTime(date: Date): string {
   return d.toLocaleTimeString(EVENT_TIME_LOCALE, { hour: "numeric", minute: "2-digit", hour12: true });
 }
 
-export function buildMemberHandle(directory: CampusDirectory): string {
+export function buildMemberHandle(directory: DirectoryPersonSummary): string {
   const email = directory.collegeEmail || null;
   return email
     ? `@${email.split("@")[0]}`

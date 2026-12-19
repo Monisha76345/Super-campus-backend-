@@ -90,9 +90,9 @@ export class ProfileService {
         }
         profile.updatedBy = userId;
         directory.updatedBy = userId;
-        const saved = await this.data.transaction(namespace, async (repo) => {
-          const next = await repo.saveProfile(profile);
-          await repo.saveDirectory(directory);
+        const saved = await this.data.transaction(namespace, async (tx) => {
+          const next = await tx.saveProfile(profile);
+          await tx.saveDirectory(directory);
           return next;
         });
         return UserMapper.toProfile(saved, directory);

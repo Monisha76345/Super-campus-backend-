@@ -1,7 +1,8 @@
 import { Body, Controller, Delete, Get, HttpStatus, Param, Patch, Post, Query } from "@nestjs/common";
-import { ApiBearerAuth, ApiOperation, ApiQuery, ApiResponse, ApiTags } from "@nestjs/swagger";
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { RegisterDeviceTokenReqDto } from "../dto/request/register-device-token.req.dto";
 import { UpdateNotificationPreferenceReqDto } from "../dto/request/update-preference.req.dto";
 import {
@@ -12,7 +13,6 @@ import {
   UnreadCountResDto,
 } from "../dto/response/notification.res.dto";
 import { NotificationService } from "../service/notification.service";
-import { INBOX_DEFAULT_LIMIT, INBOX_DEFAULT_OFFSET, INBOX_MAX_LIMIT } from "../constants/notification.constants";
 
 @ApiTags("Notifications")
 @ApiBearerAuth()
@@ -21,21 +21,15 @@ export class NotificationController {
   constructor(private readonly notifications: NotificationService) {}
 
   @Get()
-  @ApiOperation({ summary: "List in-app notification inbox (newest first)" })
-  @ApiQuery({ name: "limit", required: false, type: Number })
-  @ApiQuery({ name: "offset", required: false, type: Number })
-  @ApiResponse({ status: HttpStatus.OK, description: "Notifications retrieved", type: [NotificationResDto] })
+  @ApiOperation({ summary: "List in-app notification inbox (newest first), one page at a time" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Notifications retrieved; pagination is in metadata.pagination", type: [NotificationResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "page or limit is not a valid number" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Notifications could not be loaded" })
   async list(
     @CurrentUser() user: JwtPayload,
-    @Query("limit") limit?: string,
-    @Query("offset") offset?: string,
+    @Query() query: PaginationQueryDto,
   ): Promise<ApiResponseDto<NotificationResDto[]>> {
-    const data = await this.notifications.listInbox(
-      user.sub,
-      Math.min(Number(limit) || INBOX_DEFAULT_LIMIT, INBOX_MAX_LIMIT),
-      Number(offset) || INBOX_DEFAULT_OFFSET,
-    );
+    const data = await this.notifications.listInbox(user.sub, query);
     return ApiResponseDto.success(data, "Success");
   }
 

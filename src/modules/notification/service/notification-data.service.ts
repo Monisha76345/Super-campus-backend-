@@ -1,11 +1,12 @@
 import { Injectable, Logger } from "@nestjs/common";
+import { EntityManager } from "typeorm";
 import { DbClientService } from "src/core/database/db-client.service";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import type { PageWindow } from "src/core/common/types/pagination.types";
 import { DeviceToken } from "../entity/device-token.model";
 import { AppNotification } from "../entity/notification.model";
 import { NotificationPreference } from "../entity/notification-preference.model";
 import { NotificationRepository } from "../repository/notification.repository";
-import { INBOX_DEFAULT_LIMIT, INBOX_DEFAULT_OFFSET } from "../constants/notification.constants";
 
 @Injectable()
 export class NotificationDataService {
@@ -13,13 +14,38 @@ export class NotificationDataService {
 
   constructor(private readonly dbClient: DbClientService) {}
 
-  private async repo(namespace: string): Promise<NotificationRepository> {
+  private async repo(namespace: string, manager?: EntityManager): Promise<NotificationRepository> {
     try {
       this.logger.debug(`Opening notification repository for namespace ${namespace}`);
-      const manager = await this.dbClient.getEntityManager(namespace);
-      return new NotificationRepository(manager);
+      return new NotificationRepository(manager ?? (await this.dbClient.getEntityManager(namespace)));
     } catch (error) {
       rethrowServiceError(error, this.logger, `NotificationDataService.repo namespace=${namespace}`, "Could not connect to campus notifications");
+    }
+  }
+
+  async softDeleteDeviceTokensForUser(namespace: string, userId: string, actorId: string): Promise<void> {
+    try {
+      this.logger.debug(`Soft deleting all device tokens of user ${userId} by ${actorId} in namespace ${namespace}`);
+      await (await this.repo(namespace)).softDeleteDeviceTokensForUser(userId, actorId);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `NotificationDataService.softDeleteDeviceTokensForUser userId=${userId} namespace=${namespace}`,
+        "Could not remove the device registrations",
+      );
+    }
+  }
+
+  async purgeForUser(namespace: string, userId: string, manager?: EntityManager): Promise<void> {
+    try {
+      this.logger.debug(`Hard deleting notification data of user ${userId} in namespace ${namespace}`);
+      const repo = await this.repo(namespace, manager);
+      await repo.hardDeleteDeviceTokensForUser(userId);
+      await repo.hardDeletePreferencesForUser(userId);
+      await repo.hardDeleteNotificationsForUser(userId);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `NotificationDataService.purgeForUser userId=${userId} namespace=${namespace}`, "Could not remove the account notifications");
     }
   }
 
@@ -32,17 +58,12 @@ export class NotificationDataService {
     }
   }
 
-  async findByUserId(
-    namespace: string,
-    userId: string,
-    limit = INBOX_DEFAULT_LIMIT,
-    offset = INBOX_DEFAULT_OFFSET,
-  ): Promise<AppNotification[]> {
+  async findPageByUserId(namespace: string, userId: string, window: PageWindow): Promise<[AppNotification[], number]> {
     try {
-      this.logger.debug(`Loading notifications for user ${userId} limit=${limit} offset=${offset} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findByUserId(userId, limit, offset);
+      this.logger.debug(`Loading notifications for user ${userId} skip=${window.skip} take=${window.take} in namespace ${namespace}`);
+      return await (await this.repo(namespace)).findPageByUserId(userId, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `NotificationDataService.findByUserId userId=${userId} namespace=${namespace}`, "Could not load your notifications");
+      rethrowServiceError(error, this.logger, `NotificationDataService.findPageByUserId userId=${userId} namespace=${namespace}`, "Could not load your notifications");
     }
   }
 

@@ -1,24 +1,10 @@
-import { EntityManager, In } from "typeorm";
+import { Brackets, EntityManager, In, IsNull, Not } from "typeorm";
+import type { PageWindow } from "src/core/common/types/pagination.types";
 import { ChatThread } from "../entity/chat-thread.model";
 import { ChatParticipant } from "../entity/chat-participant.model";
 import { ChatMessage } from "../entity/chat-message.model";
 import { ChatThreadType } from "../entity/enums/chat-thread-type.enum";
-import { CampusDirectory } from "src/modules/user/entity/campus-directory.model";
-import { UserProfile } from "src/modules/user/entity/profile.model";
-import { UserAccount } from "src/modules/user/entity/user.model";
-import { AccountStatus } from "src/modules/user/entity/enums/account-status.enum";
-import {
-  CAMPUS_ADMIN_ROLE,
-  CAMPUS_RECRUITER_NAME,
-  DIRECTORY_SEARCH_LIMIT,
-  PLACEMENT_CELL_NAME,
-  PLACEMENT_OFFICER_ALIASES,
-  PLACEMENT_OFFICER_DIRECTORY_ID,
-  PLACEMENT_OFFICER_EMAIL,
-  PLACEMENT_OFFICER_USER_ID,
-  PLACEMENT_TRAINING_DEPARTMENT,
-} from "../constants/chat.constants";
-import { ChatDirectoryProfileMap, ChatDirectoryUser } from "../types/chat.types";
+import { groupParticipantsByThreadId } from "../helpers/chat-participant.helper";
 
 export class ChatRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -54,34 +40,57 @@ export class ChatRepository {
     return this.manager.getRepository(ChatMessage).save(message);
   }
 
-  async findThreadsForUser(userId: string): Promise<ChatThread[]> {
+  /** Direct threads are listed only once a message has been sent in them; participants are attached per page. */
+  async findActiveThreadsPageForUser(userId: string, window: PageWindow): Promise<[ChatThread[], number]> {
     const threadIdsSubQuery = this.manager
       .getRepository(ChatParticipant)
       .createQueryBuilder("cp")
       .select("cp.threadId")
       .where("cp.userId = :userId", { userId });
 
-    return this.manager
+    const [threads, total] = await this.manager
       .getRepository(ChatThread)
       .createQueryBuilder("thread")
-      .leftJoinAndSelect("thread.participants", "participants")
       .where(`thread.id IN (${threadIdsSubQuery.getQuery()})`)
+      .andWhere(
+        new Brackets((active) => {
+          active
+            .where("thread.type = :groupType", { groupType: ChatThreadType.GROUP })
+            .orWhere("TRIM(COALESCE(thread.lastMessageText, '')) <> ''");
+        }),
+      )
       .setParameters(threadIdsSubQuery.getParameters())
       .orderBy("COALESCE(thread.lastMessageAt, thread.createdAt)", "DESC")
-      .getMany();
+      .addOrderBy("thread.id", "DESC")
+      .skip(window.skip)
+      .take(window.take)
+      .getManyAndCount();
+    if (!threads.length) return [threads, total];
+
+    const participants = await this.manager.getRepository(ChatParticipant).find({
+      where: { threadId: In(threads.map((thread) => thread.id)) },
+    });
+    const participantsByThread = groupParticipantsByThreadId(participants);
+    for (const thread of threads) {
+      thread.participants = participantsByThread.get(thread.id) ?? [];
+    }
+    return [threads, total];
   }
 
-  async findMessagesForThread(threadId: string): Promise<ChatMessage[]> {
-    return this.manager.getRepository(ChatMessage).find({
+  /** Newest messages first, so page 1 is the latest window of the conversation. */
+  async findMessagesPageForThread(threadId: string, window: PageWindow): Promise<[ChatMessage[], number]> {
+    return this.manager.getRepository(ChatMessage).findAndCount({
       where: { threadId },
-      order: { createdAt: "ASC" },
+      order: { createdAt: "DESC", id: "DESC" },
+      skip: window.skip,
+      take: window.take,
     });
   }
 
   async markParticipantRead(threadId: string, userId: string): Promise<void> {
     await this.manager
       .getRepository(ChatParticipant)
-      .update({ threadId, userId }, { lastReadAt: new Date() });
+      .update({ threadId, userId, deletedAt: IsNull() }, { lastReadAt: new Date() });
   }
 
   async getParticipants(threadId: string): Promise<ChatParticipant[]> {
@@ -90,131 +99,31 @@ export class ChatRepository {
     });
   }
 
-  async removeParticipant(threadId: string, userId: string): Promise<void> {
-    await this.manager.getRepository(ChatParticipant).delete({ threadId, userId });
+  /** Users among `userIds` whose membership of the thread was soft-deleted (the unique key still holds their row). */
+  async findRemovedParticipantUserIds(threadId: string, userIds: string[]): Promise<string[]> {
+    if (!userIds.length) return [];
+    const rows = await this.manager.getRepository(ChatParticipant).find({
+      where: { threadId, userId: In(userIds), deletedAt: Not(IsNull()) },
+      select: ["id", "userId"],
+      withDeleted: true,
+    });
+    return rows.map((row) => row.userId);
   }
 
-  async findDirectoryUserById(userId: string): Promise<ChatDirectoryUser | null> {
-    const user = await this.manager.getRepository(UserAccount).findOne({ where: { id: userId } });
-    if (!user) {
-      if (userId === PLACEMENT_OFFICER_USER_ID || PLACEMENT_OFFICER_ALIASES.includes(userId)) {
-        return {
-          directory: {
-            id: PLACEMENT_OFFICER_DIRECTORY_ID,
-            fullName: PLACEMENT_CELL_NAME,
-            role: CAMPUS_ADMIN_ROLE,
-            collegeEmail: PLACEMENT_OFFICER_EMAIL,
-            department: PLACEMENT_TRAINING_DEPARTMENT,
-          } as unknown as CampusDirectory,
-          user: {
-            id: PLACEMENT_OFFICER_USER_ID,
-            email: PLACEMENT_OFFICER_EMAIL,
-            directoryId: PLACEMENT_OFFICER_DIRECTORY_ID,
-          } as unknown as UserAccount,
-          photoKey: null,
-        };
-      }
-      return null;
-    }
-
-    let directory: CampusDirectory | null = user.directoryId
-      ? await this.manager.getRepository(CampusDirectory).findOne({ where: { id: user.directoryId } })
-      : null;
-
-    if (!directory) {
-      directory = {
-        id: user.id,
-        fullName: user.loginId?.split("@")[0] || CAMPUS_RECRUITER_NAME,
-        role: CAMPUS_ADMIN_ROLE,
-        collegeEmail: user.loginId,
-        department: PLACEMENT_CELL_NAME,
-      } as unknown as CampusDirectory;
-    }
-
-    const profile = await this.manager.getRepository(UserProfile).findOne({ where: { userId }, select: ["id", "userId", "photoKey"] });
-    return { directory, user, photoKey: profile?.photoKey ?? null };
+  async restoreParticipants(threadId: string, userIds: string[], actorId: string): Promise<void> {
+    if (!userIds.length) return;
+    await this.manager
+      .getRepository(ChatParticipant)
+      .update(
+        { threadId, userId: In(userIds), deletedAt: Not(IsNull()) },
+        { deletedAt: null, deletedBy: null, lastReadAt: null, updatedBy: actorId },
+      );
   }
 
-  async findDirectoryUsersByUserIds(userIds: string[]): Promise<ChatDirectoryProfileMap> {
-    const map: ChatDirectoryProfileMap = new Map();
-    if (!userIds.length) return map;
-
-    const users = await this.manager.getRepository(UserAccount).find({
-      where: { id: In(userIds) },
-    });
-    const dirIds = users.map((u) => u.directoryId).filter(Boolean);
-    if (!dirIds.length) return map;
-
-    const directories = await this.manager.getRepository(CampusDirectory).find({
-      where: { id: In(dirIds) },
-    });
-    const profiles = await this.manager.getRepository(UserProfile).find({
-      where: { userId: In(userIds) },
-      select: ["id", "userId", "photoKey"],
-    });
-    const dirMap = new Map(directories.map((d) => [d.id, d]));
-    const photoMap = new Map(profiles.map((p) => [p.userId, p.photoKey]));
-
-    for (const u of users) {
-      const d = dirMap.get(u.directoryId);
-      if (d) {
-        map.set(u.id, {
-          directory: d,
-          photoKey: photoMap.get(u.id) || null,
-        });
-      }
-    }
-    return map;
-  }
-
-  async searchDirectoryUsers(query: string, excludeUserId: string): Promise<ChatDirectoryUser[]> {
-    const cleanQ = query.trim().toLowerCase();
-    const dirQb = this.manager
-      .getRepository(CampusDirectory)
-      .createQueryBuilder("d");
-
-    if (cleanQ) {
-      dirQb.where("(LOWER(d.fullName) LIKE :q OR LOWER(d.usn) LIKE :q OR LOWER(d.collegeEmail) LIKE :q)", {
-        q: `%${cleanQ}%`,
-      });
-    }
-
-    dirQb.orderBy("d.fullName", "ASC").take(DIRECTORY_SEARCH_LIMIT);
-    const directories = await dirQb.getMany();
-    if (!directories.length) return [];
-
-    const dirIds = directories.map((d) => d.id);
-    const users = await this.manager.getRepository(UserAccount).find({
-      where: {
-        directoryId: In(dirIds),
-        status: AccountStatus.ACTIVE,
-      },
-    });
-
-    const activeUserIds = users.map((u) => u.id).filter((id) => id !== excludeUserId);
-    const profiles = activeUserIds.length
-      ? await this.manager.getRepository(UserProfile).find({
-          where: { userId: In(activeUserIds) },
-          select: ["id", "userId", "photoKey"],
-        })
-      : [];
-    const photoMap = new Map(profiles.map((p) => [p.userId, p.photoKey]));
-
-    const userMap = new Map<string, UserAccount>();
-    users.forEach((u) => {
-      if (u.id !== excludeUserId) {
-        userMap.set(u.directoryId, u);
-      }
-    });
-
-    const results: ChatDirectoryUser[] = [];
-    directories.forEach((d) => {
-      const u = userMap.get(d.id);
-      if (u) {
-        results.push({ user: u, directory: d, photoKey: photoMap.get(u.id) || null });
-      }
-    });
-
-    return results;
+  async softDeleteParticipant(threadId: string, userId: string, actorId: string): Promise<void> {
+    const repository = this.manager.getRepository(ChatParticipant);
+    const activeRow = { threadId, userId, deletedAt: IsNull() };
+    await repository.update(activeRow, { deletedBy: actorId, updatedBy: actorId });
+    await repository.softDelete(activeRow);
   }
 }

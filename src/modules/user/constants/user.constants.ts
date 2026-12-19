@@ -19,11 +19,10 @@ export const DELETION_REASON_DETAIL_MAX_LENGTH = 500;
 export const THEME_OPTIONS = ["dark", "light", "system"] as const;
 export const DEFAULT_THEME = "dark";
 
-export const DEFAULT_PAGE = 1;
-export const DEFAULT_PAGE_LIMIT = 20;
-export const MAX_PAGE_LIMIT = 100;
-
 export const DEFAULT_DISPLAY_NAME = "Student";
+
+/** A login lookup by user id OR college email can match two different rows at most. */
+export const DIRECTORY_LOGIN_LOOKUP_ROWS = 2;
 
 export const ACTIVATION_OTP_PREFIX = "activate";
 export const PASSWORD_RESET_OTP_PREFIX = "forgot";

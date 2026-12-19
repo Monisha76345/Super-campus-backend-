@@ -11,11 +11,13 @@ import {
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { ChatService } from "../service/chat.service";
 import { CreateMessageReqDto } from "../dto/request/create-message.req.dto";
 import { StartDirectChatReqDto } from "../dto/request/start-direct-chat.req.dto";
 import { CreateGroupChatReqDto } from "../dto/request/create-group-chat.req.dto";
 import { UpdateGroupChatReqDto } from "../dto/request/update-group-chat.req.dto";
+import { SearchUsersQueryDto } from "../dto/request/search-users-query.req.dto";
 import { ChatThreadResDto } from "../dto/response/chat-thread.res.dto";
 import { ChatMessageResDto } from "../dto/response/chat-message.res.dto";
 import { SearchUserResDto } from "../dto/response/search-user.res.dto";
@@ -28,12 +30,14 @@ export class ChatController {
 
   @Get("threads")
   @ApiOperation({ summary: "List conversation threads for current user" })
-  @ApiResponse({ status: HttpStatus.OK, description: "Threads retrieved", type: [ChatThreadResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "Threads retrieved, most recent activity first; pagination is in metadata.pagination", type: [ChatThreadResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "page or limit is not a whole number in range" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Conversations could not be loaded" })
   async getThreads(
     @CurrentUser() user: JwtPayload,
+    @Query() query: PaginationQueryDto,
   ): Promise<ApiResponseDto<ChatThreadResDto[]>> {
-    const threads = await this.chatService.getThreads(user.sub);
+    const threads = await this.chatService.getThreads(user.sub, query);
     return ApiResponseDto.success(threads, "Threads retrieved successfully");
   }
 
@@ -106,15 +110,17 @@ export class ChatController {
   }
 
   @Get("threads/:threadId/messages")
-  @ApiOperation({ summary: "Get chronological messages in a thread" })
-  @ApiResponse({ status: HttpStatus.OK, description: "Messages retrieved", type: [ChatMessageResDto] })
+  @ApiOperation({ summary: "Get messages in a thread; page 1 is the newest messages, each page ordered oldest to newest" })
+  @ApiResponse({ status: HttpStatus.OK, description: "Messages retrieved; pagination is in metadata.pagination", type: [ChatMessageResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "page or limit is not a whole number in range" })
   @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Current user is not a participant in the conversation" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Messages could not be loaded" })
   async getMessages(
     @CurrentUser() user: JwtPayload,
     @Param("threadId") threadId: string,
+    @Query() query: PaginationQueryDto,
   ): Promise<ApiResponseDto<ChatMessageResDto[]>> {
-    const messages = await this.chatService.getMessages(user.sub, threadId);
+    const messages = await this.chatService.getMessages(user.sub, threadId, query);
     return ApiResponseDto.success(messages, "Messages retrieved successfully");
   }
 
@@ -136,13 +142,14 @@ export class ChatController {
 
   @Get("users/search")
   @ApiOperation({ summary: "Search campus members by Name or USN to start a chat" })
-  @ApiResponse({ status: HttpStatus.OK, description: "Users found", type: [SearchUserResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "Users found; page info is in metadata.pagination", type: [SearchUserResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid query, page, or limit" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Campus members could not be searched" })
   async searchUsers(
     @CurrentUser() user: JwtPayload,
-    @Query("query") query?: string,
+    @Query() query: SearchUsersQueryDto,
   ): Promise<ApiResponseDto<SearchUserResDto[]>> {
-    const users = await this.chatService.searchUsers(user.sub, query || "");
+    const users = await this.chatService.searchUsers(user.sub, query);
     return ApiResponseDto.success(users, "Users found");
   }
 }

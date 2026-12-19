@@ -1,9 +1,10 @@
-import { Body, Controller, Get, HttpStatus, Param, Patch, Post } from "@nestjs/common";
+import { Body, Controller, Get, HttpStatus, Param, Patch, Post, Query } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { ROLES } from "src/core/common/constants/roles";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { Roles } from "src/core/common/decorators/roles.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { CreateOutpassReqDto } from "../dto/request/create-outpass.req.dto";
 import { GateScanReqDto } from "../dto/request/gate-scan.req.dto";
 import { UpdateOutpassStatusReqDto } from "../dto/request/update-outpass-status.req.dto";
@@ -54,22 +55,27 @@ export class OutpassController {
   @Get("my-requests")
   @Roles(ROLES.STUDENT)
   @ApiOperation({ summary: "Get all outpass requests for the logged-in student" })
-  @ApiResponse({ status: HttpStatus.OK, description: "Student outpass requests", type: [OutpassResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "Student outpass requests; pagination is in metadata.pagination", type: [OutpassResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid page or limit" })
   @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Caller is not a student" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Could not load your outpass requests" })
-  async getMyRequests(@CurrentUser() user: JwtPayload): Promise<ApiResponseDto<OutpassResDto[]>> {
-    const data = await this.outpassService.getMyRequests(user.sub);
+  async getMyRequests(
+    @CurrentUser() user: JwtPayload,
+    @Query() query: PaginationQueryDto,
+  ): Promise<ApiResponseDto<OutpassResDto[]>> {
+    const data = await this.outpassService.getMyRequests(user.sub, query);
     return ApiResponseDto.success(data, "Success");
   }
 
   @Get("admin/requests")
   @Roles(ROLES.WARDEN, ROLES.SUPER_ADMIN, ROLES.CAMPUS_ADMIN)
   @ApiOperation({ summary: "Get all outpass requests across the campus (Warden / Super Admin)" })
-  @ApiResponse({ status: HttpStatus.OK, description: "Campus outpass requests", type: [OutpassResDto] })
+  @ApiResponse({ status: HttpStatus.OK, description: "Campus outpass requests; pagination is in metadata.pagination", type: [OutpassResDto] })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Invalid page or limit" })
   @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Caller is not a warden or admin" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "Could not load the outpass requests" })
-  async getAdminRequests(): Promise<ApiResponseDto<OutpassResDto[]>> {
-    const data = await this.outpassService.getAdminRequests();
+  async getAdminRequests(@Query() query: PaginationQueryDto): Promise<ApiResponseDto<OutpassResDto[]>> {
+    const data = await this.outpassService.getAdminRequests(query);
     return ApiResponseDto.success(data, "Success");
   }
 

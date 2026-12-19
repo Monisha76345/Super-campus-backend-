@@ -1,11 +1,12 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { DbClientService } from "src/core/database/db-client.service";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import type { PageWindow } from "src/core/common/types/pagination.types";
 import { ChatRepository } from "../repository/chat.repository";
 import { ChatThread } from "../entity/chat-thread.model";
 import { ChatParticipant } from "../entity/chat-participant.model";
 import { ChatMessage } from "../entity/chat-message.model";
-import { ChatDirectoryProfileMap, ChatDirectoryUser } from "../types/chat.types";
+import type { ChatTransaction } from "../types/chat.types";
 
 @Injectable()
 export class ChatDataService {
@@ -23,13 +24,25 @@ export class ChatDataService {
     }
   }
 
-  async saveThread(namespace: string, row: ChatThread): Promise<ChatThread> {
+  async transaction<T>(namespace: string, work: (tx: ChatTransaction) => Promise<T>): Promise<T> {
     try {
-      this.logger.debug(`Saving chat thread ${row.id} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).saveThread(row);
+      this.logger.debug(`Starting chat transaction in namespace ${namespace}`);
+      const manager = await this.dbClient.getEntityManager(namespace);
+      return await manager.transaction((txManager) => work(this.toTransaction(new ChatRepository(txManager))));
     } catch (error) {
-      rethrowServiceError(error, this.logger, `ChatDataService.saveThread threadId=${row.id} namespace=${namespace}`, "Could not save the conversation");
+      rethrowServiceError(error, this.logger, `ChatDataService.transaction namespace=${namespace}`, "Could not save the conversation");
     }
+  }
+
+  private toTransaction(repo: ChatRepository): ChatTransaction {
+    return {
+      saveThread: (thread) => repo.saveThread(thread),
+      saveParticipants: (participants) => repo.saveParticipants(participants),
+      saveMessage: (message) => repo.saveMessage(message),
+      findRemovedParticipantUserIds: (threadId, userIds) => repo.findRemovedParticipantUserIds(threadId, userIds),
+      restoreParticipants: (threadId, userIds, actorId) => repo.restoreParticipants(threadId, userIds, actorId),
+      softDeleteParticipant: (threadId, userId, actorId) => repo.softDeleteParticipant(threadId, userId, actorId),
+    };
   }
 
   async findThreadById(namespace: string, id: string): Promise<ChatThread | null> {
@@ -55,39 +68,35 @@ export class ChatDataService {
     }
   }
 
-  async saveParticipants(namespace: string, rows: ChatParticipant[]): Promise<ChatParticipant[]> {
+  async findActiveThreadsPageForUser(namespace: string, userId: string, window: PageWindow): Promise<[ChatThread[], number]> {
     try {
-      this.logger.debug(`Saving ${rows.length} chat participant(s) in namespace ${namespace}`);
-      return await (await this.repo(namespace)).saveParticipants(rows);
+      this.logger.debug(
+        `Loading chat threads for user ${userId} in namespace ${namespace} skip=${window.skip} take=${window.take}`,
+      );
+      return await (await this.repo(namespace)).findActiveThreadsPageForUser(userId, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `ChatDataService.saveParticipants count=${rows.length} namespace=${namespace}`, "Could not save the conversation members");
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ChatDataService.findActiveThreadsPageForUser userId=${userId} namespace=${namespace}`,
+        "Could not load your conversations",
+      );
     }
   }
 
-  async saveMessage(namespace: string, row: ChatMessage): Promise<ChatMessage> {
+  async findMessagesPageForThread(namespace: string, threadId: string, window: PageWindow): Promise<[ChatMessage[], number]> {
     try {
-      this.logger.debug(`Saving chat message ${row.id} in thread ${row.threadId} namespace ${namespace}`);
-      return await (await this.repo(namespace)).saveMessage(row);
+      this.logger.debug(
+        `Loading messages for thread ${threadId} in namespace ${namespace} skip=${window.skip} take=${window.take}`,
+      );
+      return await (await this.repo(namespace)).findMessagesPageForThread(threadId, window);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `ChatDataService.saveMessage messageId=${row.id} namespace=${namespace}`, "Could not send the message");
-    }
-  }
-
-  async findThreadsForUser(namespace: string, userId: string): Promise<ChatThread[]> {
-    try {
-      this.logger.debug(`Loading chat threads for user ${userId} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findThreadsForUser(userId);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `ChatDataService.findThreadsForUser userId=${userId} namespace=${namespace}`, "Could not load your conversations");
-    }
-  }
-
-  async findMessagesForThread(namespace: string, threadId: string): Promise<ChatMessage[]> {
-    try {
-      this.logger.debug(`Loading messages for thread ${threadId} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findMessagesForThread(threadId);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `ChatDataService.findMessagesForThread threadId=${threadId} namespace=${namespace}`, "Could not load the messages");
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ChatDataService.findMessagesPageForThread threadId=${threadId} namespace=${namespace}`,
+        "Could not load the messages",
+      );
     }
   }
 
@@ -111,57 +120,6 @@ export class ChatDataService {
       return await (await this.repo(namespace)).getParticipants(threadId);
     } catch (error) {
       rethrowServiceError(error, this.logger, `ChatDataService.getParticipants threadId=${threadId} namespace=${namespace}`, "Could not load the conversation members");
-    }
-  }
-
-  async removeParticipant(namespace: string, threadId: string, userId: string): Promise<void> {
-    try {
-      this.logger.debug(`Removing user ${userId} from thread ${threadId} in namespace ${namespace}`);
-      await (await this.repo(namespace)).removeParticipant(threadId, userId);
-    } catch (error) {
-      rethrowServiceError(
-        error,
-        this.logger,
-        `ChatDataService.removeParticipant threadId=${threadId} userId=${userId} namespace=${namespace}`,
-        "Could not remove the group member",
-      );
-    }
-  }
-
-  async findDirectoryUserById(namespace: string, userId: string): Promise<ChatDirectoryUser | null> {
-    try {
-      this.logger.debug(`Loading directory user ${userId} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findDirectoryUserById(userId);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `ChatDataService.findDirectoryUserById userId=${userId} namespace=${namespace}`, "Could not load the campus member");
-    }
-  }
-
-  async findDirectoryUsersByUserIds(namespace: string, userIds: string[]): Promise<ChatDirectoryProfileMap> {
-    try {
-      this.logger.debug(`Loading ${userIds.length} directory user(s) in namespace ${namespace}`);
-      return await (await this.repo(namespace)).findDirectoryUsersByUserIds(userIds);
-    } catch (error) {
-      rethrowServiceError(
-        error,
-        this.logger,
-        `ChatDataService.findDirectoryUsersByUserIds count=${userIds.length} namespace=${namespace}`,
-        "Could not load the campus members",
-      );
-    }
-  }
-
-  async searchDirectoryUsers(namespace: string, query: string, excludeUserId: string): Promise<ChatDirectoryUser[]> {
-    try {
-      this.logger.debug(`Searching directory for "${query}" excluding user ${excludeUserId} in namespace ${namespace}`);
-      return await (await this.repo(namespace)).searchDirectoryUsers(query, excludeUserId);
-    } catch (error) {
-      rethrowServiceError(
-        error,
-        this.logger,
-        `ChatDataService.searchDirectoryUsers excludeUserId=${excludeUserId} namespace=${namespace}`,
-        "Could not search campus members",
-      );
     }
   }
 }

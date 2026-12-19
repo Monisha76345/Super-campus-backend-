@@ -1,6 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { DbClientService } from "src/core/database/db-client.service";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import type { PageWindow } from "src/core/common/types/pagination.types";
 import { CampusDirectory } from "../entity/campus-directory.model";
 import { DirectoryRole } from "../entity/enums/directory-role.enum";
 import { GlobalLogin } from "../entity/global-login.model";
@@ -8,6 +9,11 @@ import { ImportBatch } from "../entity/import-batch.model";
 import { UserProfile } from "../entity/profile.model";
 import { UserAccount } from "../entity/user.model";
 import { UserRepository } from "../repository/user.repository";
+import type {
+  DirectoryLoginLookup,
+  DirectoryMemberPageFilter,
+} from "../types/user-directory.types";
+import type { UserTransaction } from "../types/user.types";
 
 @Injectable()
 export class UserDataService {
@@ -25,14 +31,34 @@ export class UserDataService {
     }
   }
 
-  async transaction<T>(namespace: string, work: (repo: UserRepository) => Promise<T>): Promise<T> {
+  async transaction<T>(namespace: string, work: (tx: UserTransaction) => Promise<T>): Promise<T> {
     try {
       this.logger.debug(`Starting user transaction on ${namespace}`);
       const manager = await this.dbClient.getEntityManager(namespace);
-      return await manager.transaction((tx) => work(new UserRepository(tx)));
+      return await manager.transaction((txManager) => work(this.toTransaction(new UserRepository(txManager))));
     } catch (error) {
       rethrowServiceError(error, this.logger, `UserDataService.transaction namespace=${namespace}`, "Could not save the changes");
     }
+  }
+
+  private toTransaction(repo: UserRepository): UserTransaction {
+    return {
+      findDirectoryById: (id) => repo.findDirectoryById(id),
+      findDirectoryByUsn: (usn) => repo.findDirectoryByUsn(usn),
+      findDirectoryByCollegeEmail: (collegeEmail) => repo.findDirectoryByCollegeEmail(collegeEmail),
+      saveDirectory: (row) => repo.saveDirectory(row),
+      findUserById: (id) => repo.findUserById(id),
+      findUserByDirectoryId: (directoryId) => repo.findUserByDirectoryId(directoryId),
+      saveUser: (row) => repo.saveUser(row),
+      softDeleteUserAccount: (user) => repo.softDeleteUserAccount(user),
+      findProfileByUserId: (userId) => repo.findProfileByUserId(userId),
+      saveProfile: (row) => repo.saveProfile(row),
+      softDeleteProfile: (profile) => repo.softDeleteProfile(profile),
+      findGlobalByLoginId: (loginId) => repo.findGlobalByLoginId(loginId),
+      findGlobalByDirectory: (tenantId, directoryId) => repo.findGlobalByDirectory(tenantId, directoryId),
+      saveGlobalLogin: (row) => repo.saveGlobalLogin(row),
+      removeGlobalLogin: (id) => repo.removeGlobalLogin(id),
+    };
   }
 
   async saveDirectory(namespace: string, row: CampusDirectory): Promise<CampusDirectory> {
@@ -71,12 +97,63 @@ export class UserDataService {
     }
   }
 
-  async findPendingAlumni(namespace: string, page: number, limit: number): Promise<[CampusDirectory[], number]> {
+  async findPendingAlumni(namespace: string, window: PageWindow): Promise<[CampusDirectory[], number]> {
     try {
-      this.logger.debug(`Finding pending alumni on ${namespace} page=${page} limit=${limit}`);
-      return await (await this.repo(namespace)).findPendingAlumni(page, limit);
+      this.logger.debug(`Finding pending alumni on ${namespace} skip=${window.skip} take=${window.take}`);
+      return await (await this.repo(namespace)).findPendingAlumni(window);
     } catch (error) {
       rethrowServiceError(error, this.logger, `UserDataService.findPendingAlumni namespace=${namespace}`, "Could not load pending alumni");
+    }
+  }
+
+  async findDirectoriesByIds(namespace: string, ids: string[]): Promise<CampusDirectory[]> {
+    try {
+      this.logger.debug(`Finding ${ids.length} directory row(s) on ${namespace}`);
+      return await (await this.repo(namespace)).findDirectoriesByIds(ids);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserDataService.findDirectoriesByIds namespace=${namespace} count=${ids.length}`, "Could not load the directory records");
+    }
+  }
+
+  async findDirectoriesByRoles(namespace: string, roles: DirectoryRole[], limit: number): Promise<CampusDirectory[]> {
+    try {
+      this.logger.debug(`Finding up to ${limit} directory row(s) with roles ${roles.join(",")} on ${namespace}`);
+      return await (await this.repo(namespace)).findDirectoriesByRoles(roles, limit);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserDataService.findDirectoriesByRoles namespace=${namespace}`, "Could not load the directory records");
+    }
+  }
+
+  async searchActiveDirectoryMembersPage(
+    namespace: string,
+    filter: DirectoryMemberPageFilter,
+  ): Promise<[CampusDirectory[], number]> {
+    try {
+      this.logger.debug(
+        `Searching active directory members on ${namespace} role=${filter.role ?? "any"} batch=${filter.batch ?? "any"} skip=${filter.skip} take=${filter.take}`,
+      );
+      return await (await this.repo(namespace)).searchActiveDirectoryMembersPage(filter);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserDataService.searchActiveDirectoryMembersPage namespace=${namespace}`,
+        "Could not search the campus directory",
+      );
+    }
+  }
+
+  async findDirectoriesForLogin(namespace: string, lookup: DirectoryLoginLookup): Promise<CampusDirectory[]> {
+    try {
+      this.logger.debug(`Finding directory rows for user ${lookup.userId ?? "none"} or college email on ${namespace}`);
+      return await (await this.repo(namespace)).findDirectoriesForLogin(lookup);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserDataService.findDirectoriesForLogin namespace=${namespace} userId=${lookup.userId ?? "none"}`,
+        "Could not load the directory record",
+      );
     }
   }
 
@@ -95,6 +172,44 @@ export class UserDataService {
       return await (await this.repo(namespace)).findUserById(id);
     } catch (error) {
       rethrowServiceError(error, this.logger, `UserDataService.findUserById namespace=${namespace} userId=${id}`, "Could not load the account");
+    }
+  }
+
+  async findUsersByIds(namespace: string, ids: string[]): Promise<UserAccount[]> {
+    try {
+      this.logger.debug(`Finding ${ids.length} user(s) on ${namespace}`);
+      return await (await this.repo(namespace)).findUsersByIds(ids);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserDataService.findUsersByIds namespace=${namespace} count=${ids.length}`, "Could not load the accounts");
+    }
+  }
+
+  async findFirstUserByDirectoryIds(namespace: string, directoryIds: string[]): Promise<UserAccount | null> {
+    try {
+      this.logger.debug(`Finding the first user linked to ${directoryIds.length} directory row(s) on ${namespace}`);
+      return await (await this.repo(namespace)).findFirstUserByDirectoryIds(directoryIds);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserDataService.findFirstUserByDirectoryIds namespace=${namespace}`, "Could not load the account");
+    }
+  }
+
+  async findActiveUsersByDirectoryIdsExcept(
+    namespace: string,
+    directoryIds: string[],
+    excludeUserId?: string,
+  ): Promise<UserAccount[]> {
+    try {
+      this.logger.debug(
+        `Finding active users linked to ${directoryIds.length} directory row(s) except ${excludeUserId ?? "none"} on ${namespace}`,
+      );
+      return await (await this.repo(namespace)).findActiveUsersByDirectoryIdsExcept(directoryIds, excludeUserId);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserDataService.findActiveUsersByDirectoryIdsExcept namespace=${namespace}`,
+        "Could not load the accounts",
+      );
     }
   }
 
@@ -188,6 +303,15 @@ export class UserDataService {
     }
   }
 
+  async findProfilePhotosByUserIds(namespace: string, userIds: string[]): Promise<UserProfile[]> {
+    try {
+      this.logger.debug(`Finding profile photos of ${userIds.length} user(s) on ${namespace}`);
+      return await (await this.repo(namespace)).findProfilePhotosByUserIds(userIds);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserDataService.findProfilePhotosByUserIds namespace=${namespace} count=${userIds.length}`, "Could not load the profile photos");
+    }
+  }
+
   async findUserIdsByRoles(namespace: string, roles: DirectoryRole[]): Promise<string[]> {
     try {
       this.logger.debug(`Finding user ids with roles ${roles.join(",")} on ${namespace}`);
@@ -215,15 +339,6 @@ export class UserDataService {
     }
   }
 
-  async softDeleteDeviceTokensForUser(namespace: string, userId: string): Promise<void> {
-    try {
-      this.logger.debug(`Soft-deleting device tokens of user ${userId} on ${namespace}`);
-      await (await this.repo(namespace)).softDeleteDeviceTokensForUser(userId);
-    } catch (error) {
-      rethrowServiceError(error, this.logger, `UserDataService.softDeleteDeviceTokensForUser namespace=${namespace} userId=${userId}`, "Could not remove the device tokens");
-    }
-  }
-
   async findUsersDueForHardDelete(namespace: string, cutoff: Date): Promise<UserAccount[]> {
     try {
       this.logger.debug(`Finding users deleted before ${cutoff.toISOString()} on ${namespace}`);
@@ -234,7 +349,7 @@ export class UserDataService {
   }
 
   /**
-   * Hard-delete personal account artifacts only.
+   * Hard-delete personal account artifacts owned by the user module only (approved account-purge exception).
    * Does NOT delete campus_directory, outpass, payments, or other institutional records.
    */
   async hardDeleteAccountCascade(namespace: string, userId: string): Promise<void> {
@@ -243,16 +358,6 @@ export class UserDataService {
       const repo = await this.repo(namespace);
       await repo.unlinkDirectoryUser(userId);
       await repo.hardDeleteProfileByUserId(userId);
-      try {
-        await repo.hardDeleteDeviceTokensForUser(userId);
-        await repo.hardDeleteNotificationPrefsForUser(userId);
-        await repo.hardDeleteNotificationsForUser(userId);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "unknown error";
-        this.logger.warn(
-          `Skipped notification/device cleanup for user ${userId} on ${namespace}; the tables may not exist yet: ${message}`,
-        );
-      }
       await repo.hardDeleteUserAccount(userId);
     } catch (error) {
       rethrowServiceError(error, this.logger, `UserDataService.hardDeleteAccountCascade namespace=${namespace} userId=${userId}`, "Could not delete the account");

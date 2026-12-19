@@ -1,6 +1,7 @@
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { MarketplaceCondition } from "../entity/enums/marketplace-condition.enum";
 import { MarketplaceStatus } from "../entity/enums/marketplace-status.enum";
+import { MarketplaceItemLike } from "../entity/marketplace-like.model";
 
 export type MarketplaceMemberPayload = JwtPayload & {
   name?: string;
@@ -25,6 +26,15 @@ export interface MarketplaceItemEntityParams {
   sellerEmail: string | undefined;
   isAdmin: boolean;
   approvedAt: Date;
+}
+
+/** Marketplace writes available inside one campus-database transaction. */
+export interface MarketplaceTransaction {
+  findLike(itemId: string, userId: string): Promise<MarketplaceItemLike | null>;
+  saveLike(like: MarketplaceItemLike): Promise<MarketplaceItemLike>;
+  deleteLike(likeId: string): Promise<void>;
+  adjustLikeCount(itemId: string, delta: number): Promise<number>;
+  softDeleteItem(itemId: string, actorId: string): Promise<void>;
 }
 
 export interface MarketplaceLikeEntityParams {

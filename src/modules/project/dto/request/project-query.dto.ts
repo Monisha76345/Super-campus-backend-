@@ -1,9 +1,10 @@
 import { ApiPropertyOptional } from "@nestjs/swagger";
 import { IsEnum, IsOptional, IsString } from "class-validator";
+import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { ProjectCategory } from "../../entity/enums/project-category.enum";
 import { ProjectStatus } from "../../entity/enums/project-status.enum";
 
-export class ProjectQueryDto {
+export class ProjectQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional({ enum: ProjectStatus, description: "Filter by status (OPEN, ACTIVE, COMPLETED, ARCHIVED)" })
   @IsOptional()
   @IsEnum(ProjectStatus, { message: "status must be OPEN, ACTIVE, COMPLETED, or ARCHIVED" })
