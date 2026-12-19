@@ -30,7 +30,12 @@ export class CreateOutpassReqDto {
   @MaxLength(40, { message: "roomNumber must be at most 40 characters" })
   roomNumber?: string;
 
-  @ApiPropertyOptional({ description: "Parent phone number for SMS notifications on gate exit and entry", example: "+919876543210" })
+  @ApiPropertyOptional({
+    description:
+      "Deprecated: ignored. Parent phone is taken from campus directory at create time.",
+    example: "9876543210",
+    deprecated: true,
+  })
   @IsOptional()
   @IsString({ message: "parentPhone must be text" })
   @MaxLength(25, { message: "parentPhone must be at most 25 characters" })

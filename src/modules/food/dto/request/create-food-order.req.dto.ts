@@ -32,9 +32,9 @@ export class CreateFoodOrderReqDto {
   @IsEnum(FoodDeliveryType, { message: "delivery_type must be SELF_PICK_UP, DA_DELIVERY, or DINE_IN" })
   delivery_type: FoodDeliveryType = FoodDeliveryType.SELF_PICK_UP;
 
-  @ApiProperty({ enum: FoodPaymentType, default: FoodPaymentType.COD })
+  @ApiProperty({ enum: FoodPaymentType, default: FoodPaymentType.RAZORPAY })
   @IsEnum(FoodPaymentType, { message: "payment_type must be RAZORPAY or COD" })
-  payment_type: FoodPaymentType = FoodPaymentType.COD;
+  payment_type: FoodPaymentType = FoodPaymentType.RAZORPAY;
 
   @ApiProperty({ type: [FoodOrderItemReqDto] })
   @IsArray({ message: "order_items must be an array" })

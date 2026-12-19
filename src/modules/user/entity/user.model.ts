@@ -27,4 +27,12 @@ export class UserAccount extends BaseCamelCase {
 
   @Column({ type: "datetime", precision: 6, nullable: true })
   lastLoggedIn: Date | null;
+
+  /** Reason selected when the user requested account deletion. */
+  @Column({ type: "varchar", length: 100, nullable: true })
+  deletionReason: string | null;
+
+  /** Free-text detail when reason is "others". */
+  @Column({ type: "varchar", length: 500, nullable: true })
+  deletionReasonDetail: string | null;
 }

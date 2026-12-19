@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -18,8 +19,11 @@ import { ROLES } from "src/core/common/constants/roles";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { Roles } from "src/core/common/decorators/roles.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
+import { DeleteAccountReqDto } from "../dto/request/delete-account.req.dto";
 import { PageQueryDto } from "../dto/request/page-query.dto";
 import { SetHosteliteReqDto } from "../dto/request/set-hostelite.req.dto";
+import { SetParentPhoneReqDto } from "../dto/request/set-parent-phone.req.dto";
+import { DeleteAccountResDto } from "../dto/response/delete-account.res.dto";
 import { DirectoryResDto } from "../dto/response/directory.res.dto";
 import { ImportBatchResDto } from "../dto/response/import-batch.res.dto";
 import { PendingAlumniPageResDto } from "../dto/response/pending-alumni.res.dto";
@@ -68,7 +72,7 @@ export class UserController {
   @ApiOperation({
     summary: "Import the college directory",
     description:
-      "Accepts the Excel template (.xlsx) or CSV with columns: USN, full name, college email, password, department, batch, program, hostelite (yes/no), role, mobile. Download GET /users/import/template first.",
+      "Accepts the Excel template (.xlsx) or CSV with columns: USN, full name, college email, password, department, batch, program, hostelite (yes/no), role, mobile, parentPhone. Download GET /users/import/template first.",
   })
   async importDirectory(
     @CurrentUser() user: JwtPayload,
@@ -91,6 +95,14 @@ export class UserController {
     return ApiResponseDto.success(result, "Success");
   }
 
+  @Get("directory/:usn")
+  @Roles(ROLES.WARDEN, ROLES.SUPER_ADMIN, ROLES.CAMPUS_ADMIN)
+  @ApiOperation({ summary: "Look up a campus directory record by USN (Warden / Super Admin)" })
+  async getDirectoryByUsn(@Param("usn") usn: string): Promise<ApiResponseDto<DirectoryResDto>> {
+    const result = await this.userService.getDirectoryByUsn(usn);
+    return ApiResponseDto.success(result, "Success");
+  }
+
   @Patch("directory/:usn/hostelite")
   @Roles(ROLES.WARDEN, ROLES.SUPER_ADMIN, ROLES.CAMPUS_ADMIN)
   @ApiOperation({ summary: "Mark a student as a hostelite or a day scholar (Warden / Super Admin)" })
@@ -101,6 +113,20 @@ export class UserController {
   ): Promise<ApiResponseDto<DirectoryResDto>> {
     const result = await this.userService.setHostelite(user.sub, usn, body.isHostelite);
     return ApiResponseDto.success(result, "Success");
+  }
+
+  @Patch("directory/:usn/parent-phone")
+  @Roles(ROLES.WARDEN, ROLES.SUPER_ADMIN, ROLES.CAMPUS_ADMIN)
+  @ApiOperation({
+    summary: "Update a student's official parent phone for outpass SMS (Warden / Super Admin)",
+  })
+  async setParentPhone(
+    @CurrentUser() user: JwtPayload,
+    @Param("usn") usn: string,
+    @Body() body: SetParentPhoneReqDto,
+  ): Promise<ApiResponseDto<DirectoryResDto>> {
+    const result = await this.userService.setParentPhone(user.sub, usn, body.parentPhone);
+    return ApiResponseDto.success(result, "Parent phone updated successfully");
   }
 
   @Post("directory/:usn/alumni")
@@ -155,5 +181,24 @@ export class UserController {
   ): Promise<ApiResponseDto<{ theme: string }>> {
     const result = await this.userService.updateTheme(user.sub, body.theme);
     return ApiResponseDto.success(result, "Theme updated successfully");
+  }
+
+  @Delete("me")
+  @ApiOperation({
+    summary: "Request controlled account deletion",
+    description:
+      "Deletes the user's login/account and personal profile (scheduled hard-delete after 30 days). " +
+      "Does NOT erase institutional records the campus may need — e.g. hostel outpass, payments, " +
+      "disciplinary or administrative history. College directory rows are retained but login is disabled.",
+  })
+  async deleteMyAccount(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: DeleteAccountReqDto,
+  ): Promise<ApiResponseDto<DeleteAccountResDto>> {
+    const result = await this.userService.requestAccountDeletion(user.sub, body);
+    return ApiResponseDto.success(
+      result,
+      "Account deletion scheduled. Login is disabled now; personal profile data is removed after 30 days. Campus records such as outpass are retained.",
+    );
   }
 }

@@ -11,6 +11,8 @@ export interface DirectoryCsvRow {
   personalEmailProvided: boolean;
   mobile: string | null;
   mobileProvided: boolean;
+  parentPhone: string | null;
+  parentPhoneProvided: boolean;
   password: string | null;
   department: string | null;
   batch: string | null;
@@ -41,6 +43,10 @@ const HEADER_MAP: Record<string, keyof Omit<DirectoryCsvRow, "rowNumber">> = {
   mobile: "mobile",
   mobilenumber: "mobile",
   phone: "mobile",
+  parentphone: "parentPhone",
+  parentmobile: "parentPhone",
+  guardianphone: "parentPhone",
+  guardianmobile: "parentPhone",
   password: "password",
   department: "department",
   batch: "batch",
@@ -56,7 +62,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const DIRECTORY_CSV_TEMPLATE_FILENAME = "campus-directory-template.csv";
 
 export const DIRECTORY_TEMPLATE_HEADERS =
-  "usn,fullName,collegeEmail,password,department,batch,program,hostelite,role,mobile";
+  "usn,fullName,collegeEmail,password,department,batch,program,hostelite,role,mobile,parentPhone";
 
 /** Empty CSV (headers only) — admins fill rows manually. */
 export function buildDirectoryCsvTemplate(): string {
@@ -103,6 +109,7 @@ export function parseDirectoryTable(table: string[][], emailDomain: string): Par
     const problem = validateRow(rowNumber, read, {
       personalEmailProvided: columns.includes("personalEmail"),
       mobileProvided: columns.includes("mobile"),
+      parentPhoneProvided: columns.includes("parentPhone"),
       passwordProvided: columns.includes("password"),
       emailDomain,
     });
@@ -120,8 +127,19 @@ export function parseDirectoryTable(table: string[][], emailDomain: string): Par
 
 function validateRow(
   rowNumber: number,
-  read: (name: keyof Omit<DirectoryCsvRow, "rowNumber" | "personalEmailProvided" | "mobileProvided">) => string,
-  flags: { personalEmailProvided: boolean; mobileProvided: boolean; passwordProvided: boolean; emailDomain: string },
+  read: (
+    name: keyof Omit<
+      DirectoryCsvRow,
+      "rowNumber" | "personalEmailProvided" | "mobileProvided" | "parentPhoneProvided"
+    >,
+  ) => string,
+  flags: {
+    personalEmailProvided: boolean;
+    mobileProvided: boolean;
+    parentPhoneProvided: boolean;
+    passwordProvided: boolean;
+    emailDomain: string;
+  },
 ): DirectoryCsvRow | string {
   const role = mapRole(read("role"));
   if (!role) {
@@ -149,6 +167,14 @@ function validateRow(
   if (mobileRaw && (!mobile || mobile.length < 10 || mobile.length > 15)) {
     return "Mobile number is not valid";
   }
+  const parentPhoneRaw = flags.parentPhoneProvided ? read("parentPhone") : "";
+  const parentPhone = parentPhoneRaw ? parentPhoneRaw.replace(/\D/g, "") : null;
+  if (parentPhoneRaw && (!parentPhone || parentPhone.length < 10 || parentPhone.length > 15)) {
+    return "Parent phone number is not valid";
+  }
+  if (parentPhone && role !== DirectoryRole.STUDENT) {
+    return "Parent phone applies only to students";
+  }
   const password = flags.passwordProvided ? read("password") : "";
   const collegeRole = role !== DirectoryRole.ALUMNI;
   if (collegeRole && password.length < 6) {
@@ -168,6 +194,8 @@ function validateRow(
     personalEmailProvided: flags.personalEmailProvided,
     mobile,
     mobileProvided: flags.mobileProvided,
+    parentPhone: role === DirectoryRole.STUDENT ? parentPhone : null,
+    parentPhoneProvided: flags.parentPhoneProvided,
     password: collegeRole && password ? password : null,
     department: read("department") || null,
     batch: read("batch") || null,

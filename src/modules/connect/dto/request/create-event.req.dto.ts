@@ -36,4 +36,12 @@ export class CreateEventReqDto {
   @IsString({ message: "googleFormsUrl must be text" })
   @IsOptional()
   googleFormsUrl?: string;
+
+  @ApiPropertyOptional({
+    description: "MinIO storage key for the event poster (from document-uploader)",
+    example: "nmit/connect/event-banner/abc.jpg",
+  })
+  @IsString({ message: "bannerKey must be text" })
+  @IsOptional()
+  bannerKey?: string;
 }

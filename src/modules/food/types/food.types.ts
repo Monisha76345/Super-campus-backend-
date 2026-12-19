@@ -10,6 +10,11 @@ export type ExternalLoginResponse = {
   };
 };
 
+export type RazorpayCheckoutTicket = {
+  orderId: string;
+  params: Record<string, unknown>;
+};
+
 export type ChangePayHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export type ChangePayRequestOptions = {
