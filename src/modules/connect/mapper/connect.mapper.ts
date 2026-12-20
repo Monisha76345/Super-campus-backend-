@@ -59,6 +59,7 @@ export class ConnectMapper {
       status: event.status,
       formattedDate: formatEventDate(event.startsAt),
       formattedTime: `${formatEventTime(event.startsAt)} - ${formatEventTime(event.endsAt)}`,
+      createdBy: event.createdBy,
     };
   }
 
