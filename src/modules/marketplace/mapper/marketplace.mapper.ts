@@ -60,8 +60,10 @@ export class MarketplaceMapper {
     item.sellerId = params.sellerId;
     item.sellerName = params.sellerName;
     item.sellerRole = params.isAdmin ? ROLES.CAMPUS_ADMIN : ROLES.STUDENT;
-    item.listingType =
-      dto.listingType || (params.isAdmin ? MarketplaceListingType.CAMPUS_STORE : MarketplaceListingType.BUY_SELL);
+    // Only administrators may publish items into the Official Campus Store.
+    item.listingType = params.isAdmin
+      ? dto.listingType || MarketplaceListingType.CAMPUS_STORE
+      : MarketplaceListingType.BUY_SELL;
     item.contactPhone = dto.contactPhone?.trim() || null;
     item.contactEmail = dto.contactEmail?.trim() || params.sellerEmail || null;
     item.likeCount = 0;
