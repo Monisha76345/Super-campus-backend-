@@ -79,12 +79,21 @@ export class DocumentUploaderController {
 
   @Public()
   @Get("preview")
-  @ApiOperation({ summary: "Preview a document by storage key" })
+  @ApiOperation({
+    summary: "Preview a document by storage key",
+    description: "Send download=1 to receive the file as an attachment so browsers save it instead of displaying it.",
+  })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "The key query parameter was not sent" })
   @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "No stored file exists for this key, or it is empty" })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
-  async preview(@Query("key") key: string, @Query("type") type: string, @Query("ext") ext: string, @Res() res: Response) {
-    const preview = await this.documentUploaderService.getPreview(key, type, ext);
+  async preview(
+    @Query("key") key: string,
+    @Query("type") type: string,
+    @Query("ext") ext: string,
+    @Query("download") download: string,
+    @Res() res: Response,
+  ) {
+    const preview = await this.documentUploaderService.getPreview(key, type, ext, download);
     res.set(preview.headers);
     if (preview.body instanceof Readable) {
       preview.body.pipe(res);

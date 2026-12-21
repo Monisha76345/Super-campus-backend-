@@ -49,6 +49,9 @@ export class ProjectDataService {
       addFunding: (projectId, amount, actorId) => repository.addFunding(projectId, amount, actorId),
       saveApplication: (application) => repository.saveApplication(application),
       softDeleteProject: (projectId, actorId) => repository.softDelete(projectId, actorId),
+      softDeleteSkills: (projectId, actorId) => repository.softDeleteSkills(projectId, actorId),
+      softDeleteSupportNeeds: (projectId, actorId) => repository.softDeleteSupportNeeds(projectId, actorId),
+      softDeleteDocuments: (projectId, actorId) => repository.softDeleteDocuments(projectId, actorId),
     };
   }
 

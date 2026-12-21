@@ -24,6 +24,9 @@ export const VIDEO_FILE_EXTENSION = ".mp4";
 
 export const VIDEO_MIME_TYPE = "video/mp4";
 
+/** `download` query values on the preview endpoint that ask the browser to save the file instead of showing it. */
+export const DOCUMENT_DOWNLOAD_FLAG_VALUES: readonly string[] = ["1", "true"];
+
 export const DOCUMENT_UPLOADER_MESSAGES = {
   FILE_REQUIRED: "File is required",
   ENTITY_REQUIRED: "entityType and entityId are required",

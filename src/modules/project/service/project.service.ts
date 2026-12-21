@@ -19,6 +19,7 @@ import {
   PROJECT_DELETE_FORBIDDEN_MESSAGE,
   PROJECT_NOTIFICATION_SCREEN,
   PROJECT_STATUS_UPDATE_FORBIDDEN_MESSAGE,
+  PROJECT_UPDATE_FORBIDDEN_MESSAGE,
   ROLE_APPLIED_REQUIRED_MESSAGE,
   projectNotFoundMessage,
 } from "../constants/project.constants";
@@ -26,6 +27,7 @@ import { ApplyToProjectReqDto } from "../dto/request/apply-to-project.req.dto";
 import { CreateProjectReqDto } from "../dto/request/create-project.req.dto";
 import { FundProjectReqDto } from "../dto/request/fund-project.req.dto";
 import { ProjectQueryDto } from "../dto/request/project-query.dto";
+import { UpdateProjectReqDto } from "../dto/request/update-project.req.dto";
 import { ProjectApplicationResDto, ProjectFundResDto, ProjectResDto } from "../dto/response/project.res.dto";
 import { ProjectStatus } from "../entity/enums/project-status.enum";
 import { Project } from "../entity/project.model";
@@ -162,6 +164,53 @@ export class ProjectService {
         `ProjectService.updateStatus projectId=${id} userId=${user.sub}`,
         "Could not update the project status",
       );
+    }
+  }
+
+  async updateProject(user: JwtPayload, id: string, dto: UpdateProjectReqDto): Promise<ProjectResDto> {
+    try {
+      this.logger.debug(`User ${user.sub} is editing project ${id} body=${JSON.stringify(redactSecrets(dto))}`);
+      const namespace = this.tenantContext.getTenantId();
+      const project = await this.requireProject(namespace, id);
+
+      if (!canManageProject(user, project.creatorId)) {
+        throw new HttpException(PROJECT_UPDATE_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
+      }
+
+      const fundingChanged = dto.fundingTarget !== undefined || dto.supportNeeds !== undefined;
+      const fundingTarget = fundingChanged
+        ? resolveFundingTarget(dto.fundingTarget, dto.supportNeeds)
+        : Number(project.fundingTarget) || 0;
+      ProjectMapper.applyUpdate(project, dto, fundingTarget, user.sub);
+      const childParams = { projectId: id, actorId: user.sub };
+
+      await this.data.transaction(namespace, async (tx) => {
+        // Saved before the child rows change: the cascading relations would otherwise re-save the old children.
+        await tx.saveProject(project);
+
+        if (dto.skills !== undefined) {
+          await tx.softDeleteSkills(id, user.sub);
+          await tx.saveSkills(ProjectMapper.toSkillEntities(dto.skills ?? [], childParams));
+        }
+
+        if (dto.supportNeeds !== undefined) {
+          await tx.softDeleteSupportNeeds(id, user.sub);
+          await tx.saveSupportNeeds(ProjectMapper.toSupportEntities(dto.supportNeeds ?? [], childParams));
+        }
+
+        if (dto.pdfDocument !== undefined) {
+          await tx.softDeleteDocuments(id, user.sub);
+          if (dto.pdfDocument && typeof dto.pdfDocument === "object") {
+            await tx.saveMedia([ProjectMapper.toDocumentMediaEntity(dto.pdfDocument, childParams)]);
+          }
+        }
+      });
+
+      this.logger.log(`Updated project ${id} on campus ${namespace}`);
+      const refreshed = await this.requireProject(namespace, id);
+      return ProjectMapper.toResponse(refreshed);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ProjectService.updateProject projectId=${id} userId=${user.sub}`, "Could not update the project");
     }
   }
 

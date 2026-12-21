@@ -8,6 +8,7 @@ import {
 import { ApplyToProjectReqDto } from "../dto/request/apply-to-project.req.dto";
 import { CreateProjectReqDto, ProjectSupportReqDto } from "../dto/request/create-project.req.dto";
 import { FundProjectReqDto } from "../dto/request/fund-project.req.dto";
+import { UpdateProjectReqDto } from "../dto/request/update-project.req.dto";
 import {
   ProjectApplicationResDto,
   ProjectContributionResDto,
@@ -139,6 +140,21 @@ export class ProjectMapper {
     project.backersCount = 0;
     project.createdBy = params.actorId;
     project.updatedBy = params.actorId;
+    return project;
+  }
+
+  static applyUpdate(project: Project, dto: UpdateProjectReqDto, fundingTarget: number, actorId: string): Project {
+    if (dto.title !== undefined) project.title = dto.title.trim();
+    if (dto.shortDescription !== undefined) project.shortDescription = dto.shortDescription.trim();
+    if (dto.moreDetails !== undefined) project.moreDetails = dto.moreDetails?.trim() || null;
+    if (dto.category !== undefined) project.category = dto.category;
+    if (dto.stage !== undefined) project.stage = dto.stage;
+    if (dto.duration !== undefined) project.duration = dto.duration?.trim() || DEFAULT_PROJECT_DURATION;
+    if (dto.location !== undefined) project.location = dto.location?.trim() || DEFAULT_PROJECT_LOCATION;
+    if (dto.visibility !== undefined) project.visibility = dto.visibility;
+    if (dto.bannerUrl !== undefined) project.bannerUrl = dto.bannerUrl || null;
+    project.fundingTarget = fundingTarget;
+    project.updatedBy = actorId;
     return project;
   }
 

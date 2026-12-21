@@ -19,6 +19,7 @@ export const PROJECT_NOTIFICATION_SCREEN = "projects";
 
 export const PROJECT_STATUS_UPDATE_FORBIDDEN_MESSAGE = "Only the project creator or an admin can update project status";
 export const PROJECT_DELETE_FORBIDDEN_MESSAGE = "Only the project creator or an admin can delete this project";
+export const PROJECT_UPDATE_FORBIDDEN_MESSAGE = "Only the project creator or an admin can edit this project";
 export const CONTRIBUTION_AMOUNT_INVALID_MESSAGE = "Contribution amount must be greater than zero";
 export const ROLE_APPLIED_REQUIRED_MESSAGE = "Role applied is required";
 

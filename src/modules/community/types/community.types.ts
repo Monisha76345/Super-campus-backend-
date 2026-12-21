@@ -40,3 +40,19 @@ export interface NewPostInput {
   authorRole: string;
   authorHandle: string | null;
 }
+
+export interface NewStoryInput {
+  id: string;
+  campusId: string;
+  authorId: string;
+  authorName: string;
+  authorHandle: string | null;
+  authorAvatar: string | null;
+  expiresAt: Date;
+}
+
+export interface StoryAuthorProfile {
+  authorName: string;
+  authorHandle: string | null;
+  authorAvatar: string | null;
+}

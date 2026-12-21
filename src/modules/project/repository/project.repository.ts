@@ -1,5 +1,6 @@
 import { EntityManager } from "typeorm";
 import { PageWindow } from "src/core/common/types/pagination.types";
+import { ProjectMediaType } from "../entity/enums/project-media-type.enum";
 import { Project } from "../entity/project.model";
 import { ProjectSkill } from "../entity/project-skill.model";
 import { ProjectSupport } from "../entity/project-support.model";
@@ -106,6 +107,36 @@ export class ProjectRepository {
       updatedBy: actorId,
     });
     await this.manager.getRepository(Project).softDelete(id);
+  }
+
+  async softDeleteSkills(projectId: string, actorId: string): Promise<void> {
+    await this.softDeleteActiveChildren(ProjectSkill, projectId, actorId);
+  }
+
+  async softDeleteSupportNeeds(projectId: string, actorId: string): Promise<void> {
+    await this.softDeleteActiveChildren(ProjectSupport, projectId, actorId);
+  }
+
+  async softDeleteDocuments(projectId: string, actorId: string): Promise<void> {
+    await this.softDeleteActiveChildren(ProjectMedia, projectId, actorId, ProjectMediaType.DOCUMENT);
+  }
+
+  private async softDeleteActiveChildren(
+    entity: typeof ProjectSkill | typeof ProjectSupport | typeof ProjectMedia,
+    projectId: string,
+    actorId: string,
+    mediaType?: ProjectMediaType,
+  ): Promise<void> {
+    const qb = this.manager
+      .createQueryBuilder()
+      .update(entity)
+      .set({ deletedAt: () => "CURRENT_TIMESTAMP(6)", deletedBy: actorId, updatedBy: actorId })
+      .where("projectId = :projectId", { projectId })
+      .andWhere("deletedAt IS NULL");
+    if (mediaType) {
+      qb.andWhere("mediaType = :mediaType", { mediaType });
+    }
+    await qb.execute();
   }
 
   async addFunding(projectId: string, amount: number, actorId: string): Promise<void> {

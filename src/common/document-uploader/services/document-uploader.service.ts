@@ -15,6 +15,7 @@ import {
   DEFAULT_DOCUMENT_REF_ID,
   DEFAULT_DOCUMENT_REF_TYPE,
   DOCUMENT_DEFAULT_FILENAME,
+  DOCUMENT_DOWNLOAD_FLAG_VALUES,
   DOCUMENT_GENERIC_MIME_TYPE,
   DOCUMENT_IMAGE_MIME_PREFIX,
   DOCUMENT_MIME_TYPE_MAX_LENGTH,
@@ -191,19 +192,22 @@ export class DocumentUploaderService {
     }
   }
 
-  async getPreview(key: string | undefined, type?: string, ext?: string): Promise<DocumentPreview> {
+  async getPreview(key: string | undefined, type?: string, ext?: string, download?: string): Promise<DocumentPreview> {
     try {
-      this.logger.debug(`Loading document preview key=${key ?? "none"} type=${type ?? "none"} ext=${ext ?? "none"}`);
+      this.logger.debug(
+        `Loading document preview key=${key ?? "none"} type=${type ?? "none"} ext=${ext ?? "none"} download=${download ?? "none"}`,
+      );
       if (!key) {
         throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.KEY_REQUIRED, HttpStatus.BAD_REQUEST);
       }
-      return await this.loadPreview(key, type, ext);
+      const asAttachment = Boolean(download && DOCUMENT_DOWNLOAD_FLAG_VALUES.includes(download.toLowerCase()));
+      return await this.loadPreview(key, type, ext, asAttachment);
     } catch (error) {
       rethrowServiceError(error, this.logger, `DocumentUploaderService.getPreview key=${key}`, "Could not load the document preview");
     }
   }
 
-  private async loadPreview(key: string, type?: string, ext?: string): Promise<DocumentPreview> {
+  private async loadPreview(key: string, type?: string, ext?: string, asAttachment = false): Promise<DocumentPreview> {
     try {
       this.logger.debug(`Reading stored file for preview key=${key}`);
       const metaData = await this.storage.getMetaData(key);
@@ -214,7 +218,7 @@ export class DocumentUploaderService {
       }
       const headers = {
         "Content-Type": mime,
-        "Content-Disposition": `inline; filename="${metaData.filename || DOCUMENT_DEFAULT_FILENAME}"`,
+        "Content-Disposition": `${asAttachment ? "attachment" : "inline"}; filename="${metaData.filename || DOCUMENT_DEFAULT_FILENAME}"`,
         "Accept-Ranges": "bytes",
       };
       if (data.Body instanceof Readable) {

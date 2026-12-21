@@ -17,6 +17,7 @@ import { ApplyToProjectReqDto } from "../dto/request/apply-to-project.req.dto";
 import { CreateProjectReqDto } from "../dto/request/create-project.req.dto";
 import { FundProjectReqDto } from "../dto/request/fund-project.req.dto";
 import { ProjectQueryDto } from "../dto/request/project-query.dto";
+import { UpdateProjectReqDto } from "../dto/request/update-project.req.dto";
 import { UpdateProjectStatusReqDto } from "../dto/request/update-project-status.req.dto";
 import { ProjectApplicationResDto, ProjectFundResDto, ProjectResDto } from "../dto/response/project.res.dto";
 import { ProjectService } from "../service/project.service";
@@ -87,6 +88,26 @@ export class ProjectController {
   ): Promise<ApiResponseDto<ProjectResDto>> {
     const result = await this.projectService.findById(id);
     return ApiResponseDto.success(result, "Success");
+  }
+
+  @Patch(":id")
+  @ApiOperation({
+    summary: "Edit a project",
+    description:
+      "Updates only the fields sent. skills, supportNeeds, and pdfDocument replace the current set; pdfDocument null removes the document.",
+  })
+  @ApiResponse({ status: HttpStatus.OK, description: "Project updated", type: ProjectResDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "The request body failed validation" })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "The caller is neither the project creator nor an admin" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "No project exists with this ID" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "The project could not be updated" })
+  async updateProject(
+    @CurrentUser() user: JwtPayload,
+    @Param("id") id: string,
+    @Body() body: UpdateProjectReqDto,
+  ): Promise<ApiResponseDto<ProjectResDto>> {
+    const result = await this.projectService.updateProject(user, id, body);
+    return ApiResponseDto.success(result, "Project updated successfully");
   }
 
   @Patch(":id/status")

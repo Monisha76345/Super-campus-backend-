@@ -60,6 +60,9 @@ export interface ProjectTransaction {
   addFunding(projectId: string, amount: number, actorId: string): Promise<void>;
   saveApplication(application: ProjectApplication): Promise<ProjectApplication>;
   softDeleteProject(projectId: string, actorId: string): Promise<void>;
+  softDeleteSkills(projectId: string, actorId: string): Promise<void>;
+  softDeleteSupportNeeds(projectId: string, actorId: string): Promise<void>;
+  softDeleteDocuments(projectId: string, actorId: string): Promise<void>;
 }
 
 export interface ProjectMemberIdentity {
