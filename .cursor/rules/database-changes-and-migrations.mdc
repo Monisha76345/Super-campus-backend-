@@ -1,0 +1,31 @@
+---
+description: Ask before any schema change; all schema changes go through tracked SQL migrations applied to every campus database
+alwaysApply: true
+---
+
+# Database changes & migrations
+
+## 1. Ask first — never change the schema without approval
+
+Before writing or running anything that does `CREATE TABLE`, `ALTER TABLE`, `DROP` (table/column/index), `RENAME`, `TRUNCATE`, or changes an entity's columns/relations, **stop and ask the user**. Include:
+
+- What will change (tables, columns, types, indexes, constraints)
+- Which databases it applies to (`global`, every campus database, or both)
+- Why it is needed
+- Impact on existing data (data loss? backfill? nullable vs default?)
+- The proposed SQL for applying it and for rolling it back
+
+Only implement after explicit confirmation. This includes editing `*.model.ts` files in ways that alter the schema.
+
+## 2. Every schema change is a tracked migration
+
+- Migrations are SQL files in `scripts/migrations/`, numbered in order: `<NNN>-<kebab-description>.sql` (e.g. `025-sports-booking-notes.sql`). Use the next free number.
+- The first line is a `--` comment saying what the migration does and which databases it targets. End the file with a commented `-- ROLLBACK:` block containing the SQL that fully reverses it.
+- Never rely on `DB_SYNCHRONIZE=true` for real schema changes, and never run DDL against a database without a matching migration file.
+- Never edit a migration that has already been applied; write a new one.
+- Match the naming style of the existing table you are changing (camelCase columns such as `parentPhone`, `createdAt` in the current campus tables). New index names: `ix_<table>_<cols>`, unique: `uq_<table>_<cols>`.
+- Entity and migration change together in the same commit.
+
+## 3. Audit columns on new tables
+
+New tables carry the audit columns of the base they extend in `src/core/models/base.model.ts` (`createdAt`, `createdBy`, `updatedAt`, `updatedBy`, and `deletedAt`, `deletedBy` for soft-deletable tables). `*By` columns hold the user id with no foreign key. Don't redeclare these columns on the entity.

@@ -1,4 +1,4 @@
-import { Module, OnModuleInit } from "@nestjs/common";
+import { forwardRef, Module, OnModuleInit } from "@nestjs/common";
 import { registerEntities } from "src/core/database/entities.registry";
 import { UserModule } from "src/modules/user/user.module";
 import { NotificationController } from "./controller/notification.controller";
@@ -10,7 +10,7 @@ import { NotificationDataService } from "./service/notification-data.service";
 import { NotificationService } from "./service/notification.service";
 
 @Module({
-  imports: [UserModule],
+  imports: [forwardRef(() => UserModule)],
   controllers: [NotificationController],
   providers: [NotificationDataService, NotificationService, ExpoPushService],
   exports: [NotificationService],

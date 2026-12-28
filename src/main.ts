@@ -5,16 +5,18 @@ import { NestFactory } from "@nestjs/core";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
+import { CorrelationLogger } from "./core/common/http/correlation-logger";
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  app.useLogger(new CorrelationLogger());
   const config = app.get(ConfigService);
 
-  const apiPrefix = config.get<string>("API_PREFIX") ?? "api/v1";
+  const apiPrefix = config.getOrThrow<string>("app.apiPrefix");
   app.setGlobalPrefix(apiPrefix);
   app.use(cookieParser());
   app.enableCors({
-    origin: config.get<string>("CORS_ORIGIN") ?? true,
+    origin: config.get<string>("app.corsOrigin") ?? true,
     credentials: true,
   });
   app.useGlobalPipes(
@@ -36,14 +38,14 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(app, swaggerConfig);
   SwaggerModule.setup("api/docs", app, document);
 
-  const port = config.get<number>("PORT") || parseInt(process.env.PORT || "3001", 10);
+  const port = config.getOrThrow<number>("app.port");
   await app.listen(port, "0.0.0.0");
   const logger = new Logger("Bootstrap");
   logger.log(`Application is running on: http://localhost:${port}/${apiPrefix}`);
   logger.log(`Swagger docs: http://localhost:${port}/api/docs`);
 }
 
-bootstrap().catch((err) => {
-  console.error("FATAL BOOTSTRAP ERROR:", err);
+bootstrap().catch((err: unknown) => {
+  new Logger("Bootstrap").error("Application failed to start", err instanceof Error ? err.stack : String(err));
   process.exit(1);
 });

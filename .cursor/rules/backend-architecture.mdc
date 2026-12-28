@@ -1,0 +1,47 @@
+---
+description: Backend layering, module boundaries, and entity ownership for the Supercampus NestJS API
+alwaysApply: true
+---
+
+# Backend architecture
+
+NestJS + TypeORM (MySQL 8), Redis, MinIO, JWT (passport-jwt), Swagger. **One MySQL database per campus** (namespace). Canonical spec: `prompt/prompt.txt`, then `docs/PROJECT_GUIDE.md`.
+
+## Layers (DataService is mandatory)
+
+`Controller -> Service -> DataService -> Repository -> Database`
+
+| Layer | Allowed | Never |
+|---|---|---|
+| Controller | Inject services of **its own module**. Decorators, DTOs, Swagger, `ApiResponseDto.success(...)`. | DataService, repositories, another module's service, business logic, try/catch |
+| Service | Business rules, access checks, mappers, try/catch, `Logger`, tenant resolution via `TenantContextService`. Inject **own** DataService + **other modules' services**. | Repositories, `EntityManager`, `getRepository`, another module's DataService or tables |
+| DataService | Only place that builds repositories from `DbClientService.getEntityManager(namespace)`. Persistence orchestration only. | Business rules, HTTP exceptions, use by another module |
+| Repository | Class taking `EntityManager` in the constructor. Queries only. | Business rules, HTTP exceptions, calling services or other repositories |
+| Mapper | Pure static functions entity <-> DTO | DB or service calls |
+
+## Tenant (campus) flow
+
+- Service: `const namespace = this.tenantContext.getTenantId();` and pass `namespace` into every DataService call.
+- DataService and Repository never resolve the tenant themselves.
+- `global` is the platform database; each campus code (e.g. `nmit`) is its own database.
+
+## Module boundaries
+
+- Each entity is registered with `registerEntities([...])` in `onModuleInit()` of **exactly one** module (its owner).
+- Need another module's data? Call **that module's service** (add a method there if missing). A module exports its services only, never DataServices or repositories.
+- Circular imports: `forwardRef(() => XModule)` on the module and `@Inject(forwardRef(() => XService))` in the constructor.
+- A module never re-exports another module (`exports: [OtherModule]`). Importers import the owner directly.
+
+## Platform code (not business modules)
+
+`src/core/` (`auth`, `tenant`, `database`, `audit`, `redis`, `storage`, `mail`, `common`, `models`), `src/common/` (document uploader, S3 client), and `src/config/`. Business modules (`src/modules/*`) may inject their services directly. Core never imports from `src/modules/`.
+
+```ts
+// BAD - outpass reading the users table
+constructor(private readonly userRepo: UserRepository) {}
+
+// GOOD
+constructor(private readonly user: UserService) {}
+```
+
+See also: `backend-module-structure.mdc`, `backend-errors.mdc`, `backend-api-conventions.mdc`, `backend-data-access.mdc`.

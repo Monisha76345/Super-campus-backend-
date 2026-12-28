@@ -1,8 +1,9 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { DataSource } from "typeorm";
-import { NamespaceDbConfig } from "../../config/database.config";
+import { DATABASE_CHARSET, DATABASE_CONFIG_KEY } from "./constants/database.constants";
 import { registeredEntities } from "./entities.registry";
+import { DatabaseConfigResolver } from "./types/database.types";
 
 @Injectable()
 export class TenantConnectionManager {
@@ -16,7 +17,7 @@ export class TenantConnectionManager {
     if (existing?.isInitialized) {
       return existing;
     }
-    const database = this.config.get<{ getConnectionConfig: (ns: string) => NamespaceDbConfig }>("database");
+    const database = this.config.get<DatabaseConfigResolver>(DATABASE_CONFIG_KEY);
     if (!database) {
       throw new Error("Database config is not loaded");
     }
@@ -30,7 +31,7 @@ export class TenantConnectionManager {
       database: cfg.database,
       entities: registeredEntities,
       synchronize: cfg.synchronize,
-      charset: "utf8mb4",
+      charset: DATABASE_CHARSET,
     });
     await dataSource.initialize();
     this.connections.set(namespace, dataSource);

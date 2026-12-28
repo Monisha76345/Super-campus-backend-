@@ -44,6 +44,6 @@ export class CampusEventResDto {
   @ApiProperty()
   formattedTime: string;
 
-  @ApiProperty()
+  @ApiProperty({ description: "User id of the event publisher" })
   createdBy: string;
 }

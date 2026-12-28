@@ -9,6 +9,7 @@ Swagger (`/api/docs`) and the document uploader are implemented. Other campus mo
 1. [`prompt/prompt.txt`](prompt/prompt.txt) — canonical spec (Cursor loads this through `.cursor/rules/project-prompt.mdc`)
 2. [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md) — layer rules and NEVER / ALWAYS
 3. [`docs/ARCHITECTURE_AND_CODE_STRUCTURE.md`](docs/ARCHITECTURE_AND_CODE_STRUCTURE.md) — folder map and campus databases
+4. [`.cursor/rules/`](.cursor/rules/) — binding coding standards (errors, logging, DTOs, data access, migrations, no queries in loops)
 
 ## Local env
 

@@ -1,8 +1,9 @@
 import { MiddlewareConsumer, Module, NestModule } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
-import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 import { ScheduleModule } from "@nestjs/schedule";
 import { DocumentUploaderModule } from "./common/document-uploader/document-uploader.module";
+import appConfig from "./config/app.config";
 import changepayConfig from "./config/changepay.config";
 import databaseConfig from "./config/database.config";
 import jwtConfig from "./config/jwt.config";
@@ -11,6 +12,9 @@ import { AuditContextInterceptor } from "./core/audit/audit-context.interceptor"
 import { AuthModule } from "./core/auth/auth.module";
 import { JwtAuthGuard } from "./core/auth/guards/jwt-auth.guard";
 import { RolesGuard } from "./core/auth/guards/roles.guard";
+import { CorrelationIdMiddleware } from "./core/common/http/correlation-id.middleware";
+import { GlobalExceptionFilter } from "./core/common/http/global-exception.filter";
+import { RequestLoggingInterceptor } from "./core/common/http/request-logging.interceptor";
 import { DatabaseModule } from "./core/database/database.module";
 import { MailModule } from "./core/mail/mail.module";
 import { RedisModule } from "./core/redis/redis.module";
@@ -33,7 +37,7 @@ import { NotificationModule } from "./modules/notification/notification.module";
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: [".env.local", ".env"],
-      load: [databaseConfig, jwtConfig, storageConfig, changepayConfig],
+      load: [appConfig, databaseConfig, jwtConfig, storageConfig, changepayConfig],
     }),
     ScheduleModule.forRoot(),
     TenantModule,
@@ -56,11 +60,13 @@ import { NotificationModule } from "./modules/notification/notification.module";
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_INTERCEPTOR, useClass: RequestLoggingInterceptor },
     { provide: APP_INTERCEPTOR, useClass: AuditContextInterceptor },
+    { provide: APP_FILTER, useClass: GlobalExceptionFilter },
   ],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(TenantMiddleware).forRoutes("*");
+    consumer.apply(CorrelationIdMiddleware, TenantMiddleware).forRoutes("*");
   }
 }

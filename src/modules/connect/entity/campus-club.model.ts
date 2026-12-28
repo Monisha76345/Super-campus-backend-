@@ -1,4 +1,6 @@
 import { Column, CreateDateColumn, Entity, PrimaryColumn, UpdateDateColumn } from "typeorm";
+import type { ClubAchievementItem, ClubMemberItem } from "../types/connect.types";
+import { ClubStatus } from "./enums/club-status.enum";
 
 @Entity("campus_club")
 export class CampusClub {
@@ -33,10 +35,10 @@ export class CampusClub {
   contactEmail: string | null;
 
   @Column({ name: "members_data", type: "json", nullable: true })
-  membersData: any[] | null;
+  membersData: ClubMemberItem[] | null;
 
   @Column({ name: "achievements_data", type: "json", nullable: true })
-  achievementsData: any[] | null;
+  achievementsData: ClubAchievementItem[] | null;
 
   @Column({ name: "member_count", type: "int", default: 1 })
   memberCount: number;
@@ -44,8 +46,8 @@ export class CampusClub {
   @Column({ name: "banner_key", type: "varchar", length: 100, nullable: true })
   bannerKey: string | null;
 
-  @Column({ type: "enum", enum: ["ACTIVE", "INACTIVE"], default: "ACTIVE" })
-  status: "ACTIVE" | "INACTIVE";
+  @Column({ type: "enum", enum: ClubStatus, default: ClubStatus.ACTIVE })
+  status: ClubStatus;
 
   @Column({ name: "created_by", type: "varchar", length: 36 })
   createdBy: string;

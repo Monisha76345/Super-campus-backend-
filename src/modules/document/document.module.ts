@@ -3,10 +3,11 @@ import { DocumentMetaInfo } from "src/common/document-uploader/models/documentme
 import { registerEntities } from "src/core/database/entities.registry";
 import { Document } from "./entity/document.model";
 import { DocumentDataService } from "./service/document-data.service";
+import { DocumentService } from "./service/document.service";
 
 @Module({
-  providers: [DocumentDataService],
-  exports: [DocumentDataService],
+  providers: [DocumentDataService, DocumentService],
+  exports: [DocumentService],
 })
 export class DocumentModule implements OnModuleInit {
   onModuleInit(): void {

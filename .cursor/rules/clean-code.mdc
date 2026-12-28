@@ -1,0 +1,17 @@
+---
+description: Clean, maintainable code guidelines
+alwaysApply: true
+---
+
+# Clean Code Guidelines
+
+- Replace magic numbers with named constants that explain purpose.
+- Names reveal purpose — avoid unclear abbreviations.
+- Comments explain **why**, not what; keep code self-documenting.
+- Single responsibility — small focused functions.
+- DRY — extract repetition; single source of truth.
+- Keep related code together; consistent naming.
+- Encapsulate — hide internals; expose clear interfaces.
+- Leave code cleaner than you found it; fix debt early.
+- Tests readable; cover edge cases; write tests before fixing bugs.
+- Clear commits; small focused changes; meaningful branch names.

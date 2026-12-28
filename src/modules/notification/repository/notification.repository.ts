@@ -1,4 +1,5 @@
-import { EntityManager, IsNull } from "typeorm";
+import { EntityManager, In, IsNull } from "typeorm";
+import type { PageWindow } from "src/core/common/types/pagination.types";
 import { DeviceToken } from "../entity/device-token.model";
 import { AppNotification } from "../entity/notification.model";
 import { NotificationPreference } from "../entity/notification-preference.model";
@@ -14,12 +15,12 @@ export class NotificationRepository {
     return this.manager.getRepository(AppNotification).save(rows);
   }
 
-  findByUserId(userId: string, limit = 50, offset = 0): Promise<AppNotification[]> {
-    return this.manager.getRepository(AppNotification).find({
+  findPageByUserId(userId: string, window: PageWindow): Promise<[AppNotification[], number]> {
+    return this.manager.getRepository(AppNotification).findAndCount({
       where: { userId },
       order: { createdAt: "DESC" },
-      take: limit,
-      skip: offset,
+      skip: window.skip,
+      take: window.take,
     });
   }
 
@@ -83,15 +84,46 @@ export class NotificationRepository {
       .getRepository(DeviceToken)
       .createQueryBuilder()
       .update(DeviceToken)
-      .set({ deletedAt: () => "CURRENT_TIMESTAMP(6)", deletedBy: userId })
+      .set({ deletedAt: () => "CURRENT_TIMESTAMP(6)", deletedBy: userId, updatedBy: userId })
       .where("token = :token", { token })
       .andWhere("userId = :userId", { userId })
       .andWhere("deletedAt IS NULL")
       .execute();
   }
 
+  async softDeleteDeviceTokensForUser(userId: string, actorId: string): Promise<void> {
+    await this.manager
+      .getRepository(DeviceToken)
+      .createQueryBuilder()
+      .update(DeviceToken)
+      .set({ deletedAt: () => "CURRENT_TIMESTAMP(6)", deletedBy: actorId, updatedBy: actorId })
+      .where("userId = :userId", { userId })
+      .andWhere("deletedAt IS NULL")
+      .execute();
+  }
+
+  /** Account purge only (approved hard-delete exception): removes rows including soft-deleted ones. */
+  async hardDeleteDeviceTokensForUser(userId: string): Promise<void> {
+    await this.manager.getRepository(DeviceToken).delete({ userId });
+  }
+
+  /** Account purge only (approved hard-delete exception). */
+  async hardDeletePreferencesForUser(userId: string): Promise<void> {
+    await this.manager.getRepository(NotificationPreference).delete({ userId });
+  }
+
+  /** Account purge only (approved hard-delete exception): removes rows including soft-deleted ones. */
+  async hardDeleteNotificationsForUser(userId: string): Promise<void> {
+    await this.manager.getRepository(AppNotification).delete({ userId });
+  }
+
   findPreferenceByUserId(userId: string): Promise<NotificationPreference | null> {
     return this.manager.getRepository(NotificationPreference).findOne({ where: { userId } });
+  }
+
+  findPreferencesByUserIds(userIds: string[]): Promise<NotificationPreference[]> {
+    if (!userIds.length) return Promise.resolve([]);
+    return this.manager.getRepository(NotificationPreference).find({ where: { userId: In(userIds) } });
   }
 
   savePreference(row: NotificationPreference): Promise<NotificationPreference> {

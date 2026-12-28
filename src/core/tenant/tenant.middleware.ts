@@ -1,8 +1,7 @@
 import { Injectable, NestMiddleware } from "@nestjs/common";
 import { NextFunction, Request, Response } from "express";
-import { runWithTenant } from "./tenant-context.service";
-
-export const TENANT_HEADER = "x-tenant-id";
+import { TENANT_HEADER } from "./constants/tenant.constants";
+import { runWithTenant } from "./helpers/tenant-storage.helper";
 
 @Injectable()
 export class TenantMiddleware implements NestMiddleware {

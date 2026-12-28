@@ -1,0 +1,37 @@
+---
+description: Try/catch, HTTP exceptions, user-facing error messages, and logging in backend services
+globs: src/**/*.ts
+alwaysApply: false
+---
+
+# Error handling
+
+Every service method wraps its body in try/catch and ends with `rethrowServiceError` from `src/core/common/http/service-error.ts` (see `backend-coding-standards.mdc`).
+
+```ts
+private readonly logger = new Logger(OutpassService.name);
+
+async getById(userId: string, outpassId: string): Promise<OutpassResDto> {
+  try {
+    this.logger.debug(`User ${userId} is loading outpass ${outpassId}`);
+    const namespace = this.tenantContext.getTenantId();
+    const row = await this.data.findById(namespace, outpassId);
+    if (!row) throw new HttpException("Outpass request not found", HttpStatus.NOT_FOUND);
+    return OutpassMapper.toResponse(row);
+  } catch (error) {
+    rethrowServiceError(error, this.logger, `OutpassService.getById outpassId=${outpassId} userId=${userId}`, "Could not load the outpass");
+  }
+}
+```
+
+- Expected failures: throw `new HttpException('<message>', HttpStatus.<STATUS>)` with an explicit status (`BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`) and **one plain sentence** the user can act on ("Outpass request not found", "Only pending outpass requests can be cancelled"). Do not use the subclasses (`NotFoundException`, `BadRequestException`, ...) or numeric literals like `404`.
+- `rethrowServiceError` passes through `HttpException` and TypeORM `QueryFailedError`. Anything else is logged with its stack and becomes a 500 with your message, which the mobile app shows to the user.
+- The fallback message is "Could not <verb> <thing>" from the user's point of view: "Could not create the post", "Could not load your bookings". Not "Error", "Something failed", or internal names.
+- The context argument is `'ClassName.method'`, optionally followed by ids.
+- Controllers never catch. `GlobalExceptionFilter` (`src/core/common/http/global-exception.filter.ts`) turns every error into `ApiResponseDto.error(message, errorCode, data)`, maps duplicate-key `QueryFailedError` to 409, hides internal details on 500, and logs with the correlation id. The mobile `api-client` shows `message`, so it must be user-readable.
+- Every request carries `x-correlation-id` (`CorrelationIdMiddleware`); `CorrelationLogger` prefixes every log line with it and `RequestLoggingInterceptor` logs method, path, status, duration, user, and campus. Do not add per-controller request logging.
+- Never use `console.log` / `console.error`; use `Logger`.
+- Never swallow errors (`catch {}` or returning `null` to hide a failure).
+- Log context as ids (`userId`, `namespace`, entity id). Never log tokens, passwords, OTPs, or unredacted request bodies.
+- Use `Logger` from `@nestjs/common` with `ClassName.name`. Levels: `error` failures, `warn` recoverable issues, `log` business events, `debug` activity / flow.
+- External calls (ChangePay, Expo push, SMS, MinIO, mail): wrap them, log the provider failure with context, and throw a plain user sentence. Never leak provider error bodies to the client.

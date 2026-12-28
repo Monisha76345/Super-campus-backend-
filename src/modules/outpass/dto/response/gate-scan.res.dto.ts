@@ -1,9 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
+import { GateScanType } from "../../entity/enums/gate-scan-type.enum";
 import { OutpassResDto } from "./outpass.res.dto";
 
 export class GateScanResDto {
-  @ApiProperty({ description: "Action logged by the gate scanner", example: "EXIT" })
-  actionTaken: "EXIT" | "ENTRY";
+  @ApiProperty({ description: "Action logged by the gate scanner", enum: GateScanType, example: GateScanType.EXIT })
+  actionTaken: GateScanType;
 
   @ApiProperty({ description: "Updated outpass request" })
   outpass: OutpassResDto;

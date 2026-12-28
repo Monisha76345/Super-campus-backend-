@@ -11,68 +11,63 @@ import {
   Min,
   ValidateNested,
 } from "class-validator";
-
-export enum FoodDeliveryType {
-  SELF_PICK_UP = "SELF_PICK_UP",
-  DA_DELIVERY = "DA_DELIVERY",
-  DINE_IN = "DINE_IN",
-}
+import { FoodDeliveryType } from "../../entity/enums/food-delivery-type.enum";
 
 export class FoodAddonReqDto {
   @ApiProperty()
-  @IsInt()
+  @IsInt({ message: "addon_id must be a whole number" })
   addon_id: number;
 
   @ApiProperty()
-  @IsInt()
+  @IsInt({ message: "addon_list_id must be a whole number" })
   addon_list_id: number;
 
   @ApiProperty()
-  @IsString()
+  @IsString({ message: "addon_list_name must be text" })
   addon_list_name: string;
 }
 
 export class FoodOrderItemReqDto {
   @ApiProperty({ example: 501 })
-  @IsInt()
+  @IsInt({ message: "sku_id must be a whole number" })
   sku_id: number;
 
   @ApiProperty({ example: 1 })
-  @IsInt()
-  @Min(1)
+  @IsInt({ message: "quantity must be a whole number" })
+  @Min(1, { message: "quantity must be at least 1" })
   quantity: number;
 
   @ApiPropertyOptional({ type: [FoodAddonReqDto] })
   @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
+  @IsArray({ message: "addons must be a list" })
+  @ValidateNested({ each: true, message: "each add-on must be a valid object" })
   @Type(() => FoodAddonReqDto)
   addons?: FoodAddonReqDto[];
 }
 
 export class UpdateFoodCartReqDto {
   @ApiProperty({ format: "uuid" })
-  @IsUUID()
+  @IsUUID(undefined, { message: "business_id must be a valid UUID" })
   business_id: string;
 
   @ApiProperty({ enum: FoodDeliveryType, default: FoodDeliveryType.SELF_PICK_UP })
-  @IsEnum(FoodDeliveryType)
+  @IsEnum(FoodDeliveryType, { message: "delivery_type must be SELF_PICK_UP, DA_DELIVERY, or DINE_IN" })
   delivery_type: FoodDeliveryType = FoodDeliveryType.SELF_PICK_UP;
 
   @ApiProperty({ type: [FoodOrderItemReqDto] })
-  @IsArray()
-  @ArrayMinSize(1)
-  @ValidateNested({ each: true })
+  @IsArray({ message: "order_items must be a list" })
+  @ArrayMinSize(1, { message: "order_items must contain at least one item" })
+  @ValidateNested({ each: true, message: "each order item must be a valid object" })
   @Type(() => FoodOrderItemReqDto)
   order_items: FoodOrderItemReqDto[];
 
   @ApiPropertyOptional({ format: "uuid" })
   @IsOptional()
-  @IsUUID()
+  @IsUUID(undefined, { message: "delivery_address_id must be a valid UUID" })
   delivery_address_id?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @IsString({ message: "customer_note must be text" })
   customer_note?: string;
 }

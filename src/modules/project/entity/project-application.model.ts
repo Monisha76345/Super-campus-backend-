@@ -1,4 +1,5 @@
 import { Column, Entity, PrimaryColumn } from "typeorm";
+import { ProjectApplicationStatus } from "./enums/project-application-status.enum";
 
 @Entity({ name: "project_applications" })
 export class ProjectApplication {
@@ -36,7 +37,7 @@ export class ProjectApplication {
   message: string | null;
 
   @Column({ type: "enum", enum: ["PENDING", "ACCEPTED", "REJECTED"], default: "PENDING" })
-  status: "PENDING" | "ACCEPTED" | "REJECTED";
+  status: ProjectApplicationStatus;
 
   @Column({ type: "datetime", default: () => "CURRENT_TIMESTAMP" })
   createdAt: Date;

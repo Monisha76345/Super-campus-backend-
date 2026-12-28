@@ -3,6 +3,6 @@ import { IsBoolean } from "class-validator";
 
 export class SetHosteliteReqDto {
   @ApiProperty({ example: true })
-  @IsBoolean()
+  @IsBoolean({ message: "isHostelite must be true or false" })
   isHostelite: boolean;
 }

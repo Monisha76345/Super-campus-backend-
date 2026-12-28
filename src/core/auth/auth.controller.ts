@@ -1,7 +1,8 @@
 import { Body, Controller, HttpCode, HttpStatus, Post } from "@nestjs/common";
-import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from "@nestjs/swagger";
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { ActivationTokenResDto } from "src/modules/user/dto/response/activation-token.res.dto";
 import { OtpSentResDto } from "src/modules/user/dto/response/otp-sent.res.dto";
+import { API_ERROR_DESCRIPTIONS } from "../common/constants/api-docs.constants";
 import { ApiResponseDto } from "../common/dto/api-response.dto";
 import { CurrentUser, JwtPayload } from "../common/decorators/current-user.decorator";
 import { Public } from "../common/decorators/public.decorator";
@@ -35,6 +36,12 @@ export class AuthController {
       "Email and password. Campus accounts are created from the college directory. A local development account is used only when that email is not on the directory.",
   })
   @ApiOkResponse({ description: "JWT access token" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: API_ERROR_DESCRIPTIONS.VALIDATION_FAILED })
+  @ApiResponse({
+    status: HttpStatus.UNAUTHORIZED,
+    description: "Wrong credentials, or the account is disabled, pending approval, or not activated yet",
+  })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async login(@Body() body: LoginReqDto): Promise<ApiResponseDto<LoginResDto>> {
     return ApiResponseDto.success(await this.authService.login(body), "Success");
   }
@@ -43,6 +50,13 @@ export class AuthController {
   @Post("activate/otp")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Send a first-login code to a college email" })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: "Validation failed, or the account is disabled, already active, or cannot be activated",
+  })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "The college email is not on the campus list" })
+  @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: "The verification email could not be sent" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async activateOtp(@Body() body: ActivateOtpReqDto): Promise<ApiResponseDto<OtpSentResDto>> {
     return ApiResponseDto.success(await this.authService.requestActivation(body.email), "Success");
   }
@@ -51,6 +65,9 @@ export class AuthController {
   @Post("activate/verify")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Check the first-login code" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: API_ERROR_DESCRIPTIONS.VALIDATION_FAILED })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: "The code is invalid or expired" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async activateVerify(@Body() body: ActivateVerifyReqDto): Promise<ApiResponseDto<ActivationTokenResDto>> {
     return ApiResponseDto.success(await this.authService.verifyActivation(body.email, body.otp), "Success");
   }
@@ -59,6 +76,10 @@ export class AuthController {
   @Post("activate/password")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Set a password and open the session" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: "Validation failed, or the account is already active" })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: "The activation token has expired" })
+  @ApiResponse({ status: HttpStatus.CONFLICT, description: "The email is already registered to another campus" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async activatePassword(@Body() body: SetPasswordReqDto): Promise<ApiResponseDto<LoginResDto>> {
     return ApiResponseDto.success(await this.authService.completeActivation(body.activationToken, body.password), "Success");
   }
@@ -67,6 +88,13 @@ export class AuthController {
   @Post("forgot-password/otp")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Send a password reset verification code to registered college email" })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: "Validation failed, or the account is disabled or not activated yet",
+  })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "The college email is not registered on the campus list" })
+  @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: "The verification email could not be sent" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async forgotPasswordOtp(@Body() body: ForgotPasswordOtpReqDto): Promise<ApiResponseDto<OtpSentResDto>> {
     return ApiResponseDto.success(await this.authService.requestPasswordReset(body.email), "Success");
   }
@@ -75,6 +103,9 @@ export class AuthController {
   @Post("forgot-password/verify")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Verify the password reset code and receive a resetToken" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: API_ERROR_DESCRIPTIONS.VALIDATION_FAILED })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: "The code is invalid or expired" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async forgotPasswordVerify(@Body() body: ForgotPasswordVerifyReqDto): Promise<ApiResponseDto<ResetTokenResDto>> {
     return ApiResponseDto.success(await this.authService.verifyPasswordReset(body.email, body.otp), "Success");
   }
@@ -83,6 +114,9 @@ export class AuthController {
   @Post("forgot-password/reset")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Reset password with the resetToken and open a session" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: API_ERROR_DESCRIPTIONS.VALIDATION_FAILED })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: "The reset token has expired or the account no longer exists" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async forgotPasswordReset(@Body() body: ForgotPasswordResetReqDto): Promise<ApiResponseDto<LoginResDto>> {
     return ApiResponseDto.success(
       await this.authService.completePasswordReset(body.resetToken, body.password),
@@ -97,6 +131,12 @@ export class AuthController {
     summary: "Submit an alumni USN and mobile number",
     description: "Saves the mobile number and waits for a campus admin to approve it. No session is opened.",
   })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: "Validation failed, the USN is not an alumni record, the account is disabled, or it is already approved",
+  })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "The USN is not on the campus list" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async alumniClaim(@Body() body: AlumniClaimReqDto): Promise<ApiResponseDto<DirectoryResDto>> {
     return ApiResponseDto.success(await this.authService.claimAlumni(body.usn, body.mobile, body.tenantId), "Success");
   }
@@ -105,6 +145,13 @@ export class AuthController {
   @Post("alumni/otp")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Send a code to an approved alumni mobile number" })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: "Validation failed, the alumni record is not approved, or the mobile number does not match",
+  })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "The USN is not on the campus list" })
+  @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: "The verification code could not be delivered" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async alumniOtp(@Body() body: AlumniOtpReqDto): Promise<ApiResponseDto<OtpSentResDto>> {
     return ApiResponseDto.success(
       await this.authService.requestAlumniOtp(body.usn, body.mobile, body.tenantId),
@@ -116,6 +163,14 @@ export class AuthController {
   @Post("alumni/verify")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Confirm the alumni code, set a password, and open the session" })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: "Validation failed, or the alumni account is not approved yet",
+  })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: "The code is invalid or expired" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "The USN is not on the campus list" })
+  @ApiResponse({ status: HttpStatus.CONFLICT, description: "The USN is already an active alumni account" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async alumniVerify(@Body() body: AlumniVerifyReqDto): Promise<ApiResponseDto<LoginResDto>> {
     return ApiResponseDto.success(
       await this.authService.completeAlumni(body.usn, body.mobile, body.otp, body.password, body.tenantId),
@@ -127,6 +182,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Replace the signed-in account password" })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: API_ERROR_DESCRIPTIONS.VALIDATION_FAILED })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "The signed-in account was not found" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
   async changePassword(
     @CurrentUser() user: JwtPayload,
     @Body() body: ChangePasswordReqDto,

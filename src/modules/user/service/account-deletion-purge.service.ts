@@ -15,6 +15,7 @@ export class AccountDeletionPurgeService {
 
   @Cron(CronExpression.EVERY_DAY_AT_3AM)
   async handleDailyPurge(): Promise<void> {
+    this.logger.debug("Daily account purge triggered");
     if (this.running) {
       this.logger.warn("Account purge already running; skipping");
       return;
@@ -24,8 +25,9 @@ export class AccountDeletionPurgeService {
       const purged = await this.userService.purgeExpiredDeletedAccounts();
       this.logger.log(`Account purge finished; hard-deleted ${purged} account(s)`);
     } catch (error) {
+      // A cron callback has no caller to rethrow to; rethrowing would surface as an unhandled rejection.
       const message = error instanceof Error ? error.message : "unknown";
-      this.logger.error(`Account purge failed: ${message}`);
+      this.logger.error(`Account purge failed: ${message}`, error instanceof Error ? error.stack : undefined);
     } finally {
       this.running = false;
     }

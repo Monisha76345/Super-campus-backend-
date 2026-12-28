@@ -1,7 +1,9 @@
-import { UnauthorizedException } from "@nestjs/common";
+import { HttpException, HttpStatus } from "@nestjs/common";
 import { ROLES } from "../../common/constants/roles";
+import { AUTH_MESSAGES } from "../constants/auth.constants";
+import { MobileRole } from "../types/auth.types";
 
-export type MobileRole = "student" | "faculty" | "warden" | "superadmin" | "alumni";
+export type { MobileRole } from "../types/auth.types";
 
 /** Maps a token role to the role name the mobile app stores on the session. */
 export function toMobileRole(role: string): MobileRole {
@@ -18,6 +20,6 @@ export function toMobileRole(role: string): MobileRole {
     case ROLES.ALUMNI:
       return "alumni";
     default:
-      throw new UnauthorizedException("This account role is not supported");
+      throw new HttpException(AUTH_MESSAGES.UNSUPPORTED_ACCOUNT_ROLE, HttpStatus.UNAUTHORIZED);
   }
 }
