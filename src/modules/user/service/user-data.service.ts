@@ -49,6 +49,7 @@ export class UserDataService {
       saveDirectory: (row) => repo.saveDirectory(row),
       findUserById: (id) => repo.findUserById(id),
       findUserByDirectoryId: (directoryId) => repo.findUserByDirectoryId(directoryId),
+      findUserByAppleSub: (appleSub) => repo.findUserByAppleSub(appleSub),
       saveUser: (row) => repo.saveUser(row),
       softDeleteUserAccount: (user) => repo.softDeleteUserAccount(user),
       findProfileByUserId: (userId) => repo.findProfileByUserId(userId),
@@ -233,6 +234,15 @@ export class UserDataService {
       return await (await this.repo(namespace)).findUserByLoginId(loginId);
     } catch (error) {
       rethrowServiceError(error, this.logger, `UserDataService.findUserByLoginId namespace=${namespace}`, "Could not load the account");
+    }
+  }
+
+  async findUserByAppleSub(namespace: string, appleSub: string): Promise<UserAccount | null> {
+    try {
+      this.logger.debug(`Finding user by Apple sub on ${namespace}`);
+      return await (await this.repo(namespace)).findUserByAppleSub(appleSub);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserDataService.findUserByAppleSub namespace=${namespace}`, "Could not load the account");
     }
   }
 

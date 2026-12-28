@@ -11,3 +11,25 @@ export type RawJwtPayload = {
   tenantId?: string;
   hostelite?: boolean;
 };
+
+export interface OAuthProviderConfig {
+  google: {
+    clientIds: string[];
+    allowedDomains: string[];
+  };
+  apple: {
+    clientIds: string[];
+  };
+}
+
+export interface VerifiedGoogleIdentity {
+  sub: string;
+  email: string;
+  fullName: string | null;
+}
+
+export interface VerifiedAppleIdentity {
+  sub: string;
+  email: string | null;
+  emailVerified: boolean;
+}

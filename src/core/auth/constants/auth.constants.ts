@@ -25,7 +25,12 @@ export const AUTH_CONFIG_KEYS = {
   LOCAL_LOGIN_ROLE: "LOCAL_LOGIN_ROLE",
   LOCAL_LOGIN_USER_ID: "LOCAL_LOGIN_USER_ID",
   LOCAL_LOGIN_FULL_NAME: "LOCAL_LOGIN_FULL_NAME",
+  OAUTH: "oauth",
 } as const;
+
+export const APPLE_JWKS_URL = "https://appleid.apple.com/auth/keys";
+
+export const APPLE_ISSUER = "https://appleid.apple.com";
 
 export const AUTH_MESSAGES = {
   ACCOUNT_NOT_READY: "This college account is not ready. Ask the campus admin",
@@ -40,7 +45,14 @@ export const AUTH_MESSAGES = {
   MISSING_TOKEN: "Missing or invalid token. Send Authorization: Bearer <token>.",
   INVALID_TOKEN_PAYLOAD: "Invalid token payload",
   INSUFFICIENT_PERMISSIONS: "Insufficient permissions",
+  GOOGLE_NOT_CONFIGURED: "Google Sign-In is not configured on the server",
+  GOOGLE_TOKEN_INVALID: "Google sign-in could not be verified. Please try again",
+  GOOGLE_DOMAIN_RESTRICTED: "Only @nmit.ac.in and @nitte.edu.in Google accounts are allowed",
+  APPLE_NOT_CONFIGURED: "Sign in with Apple is not configured on the server",
+  APPLE_TOKEN_INVALID: "Apple sign-in could not be verified. Please try again",
 } as const;
+
+export const OAUTH_TOKEN_MIN_LENGTH = 10;
 
 export const PASSWORD_HASH_SCHEME = "scrypt";
 

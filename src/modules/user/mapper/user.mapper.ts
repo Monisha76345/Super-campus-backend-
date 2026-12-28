@@ -143,6 +143,7 @@ export class UserMapper {
     const user = new UserAccount();
     user.id = randomUUID();
     user.directoryId = directoryId;
+    user.appleSub = null;
     user.createdBy = createdBy ?? user.id;
     return user;
   }

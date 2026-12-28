@@ -13,10 +13,15 @@ import { ActivateVerifyReqDto } from "./dto/activate-verify.req.dto";
 import { AlumniClaimReqDto } from "./dto/alumni-claim.req.dto";
 import { AlumniOtpReqDto } from "./dto/alumni-otp.req.dto";
 import { AlumniVerifyReqDto } from "./dto/alumni-verify.req.dto";
+import { AppleLinkRequestOtpReqDto } from "./dto/apple-link-request-otp.req.dto";
+import { AppleLinkVerifyReqDto } from "./dto/apple-link-verify.req.dto";
+import { AppleLoginReqDto } from "./dto/apple-login.req.dto";
+import { AppleLoginResDto } from "./dto/apple-login.res.dto";
 import { ChangePasswordReqDto } from "./dto/change-password.req.dto";
 import { ForgotPasswordOtpReqDto } from "./dto/forgot-password-otp.req.dto";
 import { ForgotPasswordVerifyReqDto } from "./dto/forgot-password-verify.req.dto";
 import { ForgotPasswordResetReqDto } from "./dto/forgot-password-reset.req.dto";
+import { GoogleLoginReqDto } from "./dto/google-login.req.dto";
 import { ResetTokenResDto } from "./dto/reset-token.res.dto";
 import { LoginReqDto } from "./dto/login.req.dto";
 import { LoginResDto } from "./dto/login.res.dto";
@@ -192,5 +197,80 @@ export class AuthController {
   ): Promise<ApiResponseDto<null>> {
     await this.authService.changePassword(user.sub, body.password);
     return ApiResponseDto.success(null, "Success");
+  }
+
+  @Public()
+  @Post("google")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: "Google Sign-In (@nmit.ac.in / @nitte.edu.in)",
+    description:
+      "Verifies a Google ID token, enforces @nmit.ac.in or @nitte.edu.in, activates PENDING campus directory accounts, and opens a session.",
+  })
+  @ApiOkResponse({ type: LoginResDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: API_ERROR_DESCRIPTIONS.VALIDATION_FAILED })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: "Google ID token invalid/expired or account disabled" })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Only @nmit.ac.in and @nitte.edu.in accounts are allowed" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "The Google account email is not on the campus list" })
+  @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: "Google Sign-In is not configured on the server" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
+  async loginWithGoogle(@Body() body: GoogleLoginReqDto): Promise<ApiResponseDto<LoginResDto>> {
+    return ApiResponseDto.success(await this.authService.loginWithGoogle(body), "Success");
+  }
+
+  @Public()
+  @Post("apple")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: "Sign in with Apple (iOS)",
+    description:
+      "Verifies an Apple identity token. Signs in immediately if already linked or if Apple provides a verified @nmit.ac.in/@nitte.edu.in email; otherwise returns a short-lived linkToken.",
+  })
+  @ApiOkResponse({ type: AppleLoginResDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: API_ERROR_DESCRIPTIONS.VALIDATION_FAILED })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: "Apple identity token invalid/expired or account disabled" })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Alumni accounts must complete USN verification first" })
+  @ApiResponse({ status: HttpStatus.CONFLICT, description: "Account already linked to a different Apple ID" })
+  @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: "Sign in with Apple is not configured on the server" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
+  async loginWithApple(@Body() body: AppleLoginReqDto): Promise<ApiResponseDto<AppleLoginResDto>> {
+    return ApiResponseDto.success(await this.authService.loginWithApple(body), "Success");
+  }
+
+  @Public()
+  @Post("apple/link/request-otp")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: "Send OTP to link an Apple ID to a college account",
+    description: "Validates the @nmit.ac.in or @nitte.edu.in directory email and sends a 6-digit verification code.",
+  })
+  @ApiOkResponse({ type: OtpSentResDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: API_ERROR_DESCRIPTIONS.VALIDATION_FAILED })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: "The Apple link session expired or the account is disabled" })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Only @nmit.ac.in and @nitte.edu.in emails are allowed" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "This college email is not on the campus list" })
+  @ApiResponse({ status: HttpStatus.CONFLICT, description: "Either the Apple ID or college account is already linked" })
+  @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: "The verification email could not be sent" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
+  async requestAppleLinkOtp(@Body() body: AppleLinkRequestOtpReqDto): Promise<ApiResponseDto<OtpSentResDto>> {
+    return ApiResponseDto.success(await this.authService.requestAppleLinkOtp(body), "Success");
+  }
+
+  @Public()
+  @Post("apple/link/verify")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: "Verify OTP and complete Apple Sign-In account linking",
+    description: "Confirms the 6-digit code sent to the college email, persists appleSub, and returns the app session.",
+  })
+  @ApiOkResponse({ type: LoginResDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: API_ERROR_DESCRIPTIONS.VALIDATION_FAILED })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: "Invalid or expired link token or verification code" })
+  @ApiResponse({ status: HttpStatus.FORBIDDEN, description: "Only @nmit.ac.in and @nitte.edu.in emails are allowed" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: "This college email is not on the campus list" })
+  @ApiResponse({ status: HttpStatus.CONFLICT, description: "Either the Apple ID or college account is already linked" })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
+  async verifyAppleLink(@Body() body: AppleLinkVerifyReqDto): Promise<ApiResponseDto<LoginResDto>> {
+    return ApiResponseDto.success(await this.authService.verifyAppleLink(body), "Success");
   }
 }
