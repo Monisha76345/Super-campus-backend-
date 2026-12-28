@@ -9,6 +9,7 @@ import { ImportBatch } from "../entity/import-batch.model";
 import { UserProfile } from "../entity/profile.model";
 import { UserAccount } from "../entity/user.model";
 import { DIRECTORY_LOGIN_LOOKUP_ROWS } from "../constants/user.constants";
+import { mergeExcludedUserIds } from "../helpers/user-directory.helper";
 import type {
   DirectoryLoginLookup,
   DirectoryMemberPageFilter,
@@ -57,9 +58,10 @@ export class UserRepository {
     return this.manager.getRepository(CampusDirectory).find({ where: { role: In(roles) }, take: limit });
   }
 
-  /** Directory rows linked to an ACTIVE, non-deleted account (other than `excludeUserId`), one page by full name. */
+  /** Directory rows linked to an ACTIVE, non-deleted account (excluding `excludeUserId` / `excludeUserIds`), one page by full name. */
   searchActiveDirectoryMembersPage(filter: DirectoryMemberPageFilter): Promise<[CampusDirectory[], number]> {
     const qb = this.manager.getRepository(CampusDirectory).createQueryBuilder("d");
+    const excludedIds = mergeExcludedUserIds(filter.excludeUserId, filter.excludeUserIds);
     const activeAccount = qb
       .subQuery()
       .select("1")
@@ -67,12 +69,12 @@ export class UserRepository {
       .where("u.directoryId = d.id")
       .andWhere("u.status = :activeStatus")
       .andWhere("u.deletedAt IS NULL");
-    if (filter.excludeUserId) {
-      activeAccount.andWhere("u.id <> :excludeUserId");
+    if (excludedIds.length > 0) {
+      activeAccount.andWhere("u.id NOT IN (:...excludedIds)");
     }
     qb.where(`EXISTS ${activeAccount.getQuery()}`, {
       activeStatus: AccountStatus.ACTIVE,
-      excludeUserId: filter.excludeUserId,
+      ...(excludedIds.length > 0 ? { excludedIds } : {}),
     });
     if (filter.role) {
       qb.andWhere("d.role = :role", { role: filter.role });
@@ -124,13 +126,18 @@ export class UserRepository {
     return this.manager.getRepository(UserAccount).findOne({ where: { directoryId: In(directoryIds) } });
   }
 
-  findActiveUsersByDirectoryIdsExcept(directoryIds: string[], excludeUserId?: string): Promise<UserAccount[]> {
+  findActiveUsersByDirectoryIdsExcept(
+    directoryIds: string[],
+    excludeUserId?: string,
+    excludeUserIds?: string[],
+  ): Promise<UserAccount[]> {
     if (!directoryIds.length) return Promise.resolve([]);
+    const excludedIds = mergeExcludedUserIds(excludeUserId, excludeUserIds);
     return this.manager.getRepository(UserAccount).find({
       where: {
         directoryId: In(directoryIds),
         status: AccountStatus.ACTIVE,
-        ...(excludeUserId ? { id: Not(excludeUserId) } : {}),
+        ...(excludedIds.length > 0 ? { id: Not(In(excludedIds)) } : {}),
       },
     });
   }

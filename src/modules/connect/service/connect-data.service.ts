@@ -9,6 +9,7 @@ import { CampusOpportunity } from "../entity/campus-opportunity.model";
 import { CampusConnection } from "../entity/campus-connection.model";
 import { ConnectionStatus } from "../entity/enums/connection-status.enum";
 import { OpportunityType } from "../entity/enums/opportunity-type.enum";
+import type { ConnectFeedExclusionFilter } from "../types/connect.types";
 
 @Injectable()
 export class ConnectDataService {
@@ -26,10 +27,14 @@ export class ConnectDataService {
     }
   }
 
-  async findEventsPage(namespace: string, window: PageWindow): Promise<[CampusEvent[], number]> {
+  async findEventsPage(
+    namespace: string,
+    window: PageWindow,
+    exclusions?: ConnectFeedExclusionFilter,
+  ): Promise<[CampusEvent[], number]> {
     try {
       this.logger.debug(`Loading campus events in namespace ${namespace} (skip=${window.skip}, take=${window.take})`);
-      return await (await this.repo(namespace)).findEventsPage(window);
+      return await (await this.repo(namespace)).findEventsPage(window, exclusions);
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectDataService.findEventsPage namespace=${namespace}`, "Could not load events");
     }
@@ -53,10 +58,23 @@ export class ConnectDataService {
     }
   }
 
-  async findActiveClubsPage(namespace: string, window: PageWindow): Promise<[CampusClub[], number]> {
+  async deleteEvent(namespace: string, id: string): Promise<void> {
+    try {
+      this.logger.debug(`Deleting campus event ${id} in namespace ${namespace}`);
+      await (await this.repo(namespace)).deleteEvent(id);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectDataService.deleteEvent eventId=${id} namespace=${namespace}`, "Could not remove the event");
+    }
+  }
+
+  async findActiveClubsPage(
+    namespace: string,
+    window: PageWindow,
+    exclusions?: ConnectFeedExclusionFilter,
+  ): Promise<[CampusClub[], number]> {
     try {
       this.logger.debug(`Loading active clubs in namespace ${namespace} (skip=${window.skip}, take=${window.take})`);
-      return await (await this.repo(namespace)).findActiveClubsPage(window);
+      return await (await this.repo(namespace)).findActiveClubsPage(window, exclusions);
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectDataService.findActiveClubsPage namespace=${namespace}`, "Could not load clubs");
     }
@@ -102,12 +120,31 @@ export class ConnectDataService {
     namespace: string,
     type: OpportunityType | undefined,
     window: PageWindow,
+    exclusions?: ConnectFeedExclusionFilter,
   ): Promise<[CampusOpportunity[], number]> {
     try {
       this.logger.debug(`Loading opportunities in namespace ${namespace} type=${type} (skip=${window.skip}, take=${window.take})`);
-      return await (await this.repo(namespace)).findOpportunitiesPage(type, window);
+      return await (await this.repo(namespace)).findOpportunitiesPage(type, window, exclusions);
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectDataService.findOpportunitiesPage namespace=${namespace}`, "Could not load opportunities");
+    }
+  }
+
+  async findOpportunityById(namespace: string, id: string): Promise<CampusOpportunity | null> {
+    try {
+      this.logger.debug(`Loading opportunity ${id} in namespace ${namespace}`);
+      return await (await this.repo(namespace)).findOpportunityById(id);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectDataService.findOpportunityById opportunityId=${id} namespace=${namespace}`, "Could not load the opportunity");
+    }
+  }
+
+  async deleteOpportunity(namespace: string, id: string): Promise<void> {
+    try {
+      this.logger.debug(`Deleting opportunity ${id} in namespace ${namespace}`);
+      await (await this.repo(namespace)).deleteOpportunity(id);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectDataService.deleteOpportunity opportunityId=${id} namespace=${namespace}`, "Could not remove the opportunity");
     }
   }
 

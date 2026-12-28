@@ -68,12 +68,17 @@ export class ChatDataService {
     }
   }
 
-  async findActiveThreadsPageForUser(namespace: string, userId: string, window: PageWindow): Promise<[ChatThread[], number]> {
+  async findActiveThreadsPageForUser(
+    namespace: string,
+    userId: string,
+    window: PageWindow,
+    excludedUserIds?: string[],
+  ): Promise<[ChatThread[], number]> {
     try {
       this.logger.debug(
         `Loading chat threads for user ${userId} in namespace ${namespace} skip=${window.skip} take=${window.take}`,
       );
-      return await (await this.repo(namespace)).findActiveThreadsPageForUser(userId, window);
+      return await (await this.repo(namespace)).findActiveThreadsPageForUser(userId, window, excludedUserIds);
     } catch (error) {
       rethrowServiceError(
         error,
@@ -84,18 +89,51 @@ export class ChatDataService {
     }
   }
 
-  async findMessagesPageForThread(namespace: string, threadId: string, window: PageWindow): Promise<[ChatMessage[], number]> {
+  async findMessagesPageForThread(
+    namespace: string,
+    threadId: string,
+    window: PageWindow,
+    excludedSenderIds?: string[],
+  ): Promise<[ChatMessage[], number]> {
     try {
       this.logger.debug(
         `Loading messages for thread ${threadId} in namespace ${namespace} skip=${window.skip} take=${window.take}`,
       );
-      return await (await this.repo(namespace)).findMessagesPageForThread(threadId, window);
+      return await (await this.repo(namespace)).findMessagesPageForThread(threadId, window, excludedSenderIds);
     } catch (error) {
       rethrowServiceError(
         error,
         this.logger,
         `ChatDataService.findMessagesPageForThread threadId=${threadId} namespace=${namespace}`,
         "Could not load the messages",
+      );
+    }
+  }
+
+  async findMessageById(namespace: string, messageId: string): Promise<ChatMessage | null> {
+    try {
+      this.logger.debug(`Loading chat message ${messageId} in namespace ${namespace}`);
+      return await (await this.repo(namespace)).findMessageById(messageId);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ChatDataService.findMessageById messageId=${messageId} namespace=${namespace}`,
+        "Could not load the message",
+      );
+    }
+  }
+
+  async softDeleteMessage(namespace: string, messageId: string, actorId: string): Promise<void> {
+    try {
+      this.logger.debug(`Soft deleting chat message ${messageId} by ${actorId} in namespace ${namespace}`);
+      await (await this.repo(namespace)).softDeleteMessage(messageId, actorId);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ChatDataService.softDeleteMessage messageId=${messageId} namespace=${namespace}`,
+        "Could not delete the message",
       );
     }
   }

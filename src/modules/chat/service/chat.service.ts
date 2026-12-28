@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import { getAuditContext } from "src/core/audit/audit-context";
 import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
@@ -8,6 +8,7 @@ import { rethrowServiceError } from "src/core/common/http/service-error";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { PaginatedResult } from "src/core/common/types/pagination.types";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
+import { ModerationPolicyService } from "src/modules/moderation/service/moderation-policy.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
 import { NotificationService } from "src/modules/notification/service/notification.service";
@@ -42,7 +43,11 @@ import {
   PLACEMENT_OFFICER_USER_ID,
   THREAD_LAST_MESSAGE_MAX_LENGTH,
 } from "../constants/chat.constants";
-import type { ChatDirectoryProfileMap, ChatDirectoryUser } from "../types/chat.types";
+import type {
+  ChatDirectoryProfileMap,
+  ChatDirectoryUser,
+  ChatModerationTarget,
+} from "../types/chat.types";
 
 @Injectable()
 export class ChatService {
@@ -53,13 +58,20 @@ export class ChatService {
     private readonly tenantContext: TenantContextService,
     private readonly notifications: NotificationService,
     private readonly userDirectory: UserDirectoryService,
+    @Inject(forwardRef(() => ModerationPolicyService)) private readonly moderation: ModerationPolicyService,
   ) {}
 
   async getThreads(userId: string, query: PaginationQueryDto): Promise<PaginatedResult<ChatThreadResDto>> {
     try {
       this.logger.debug(`User ${userId} is listing chat threads with body ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const [activeThreads, total] = await this.data.findActiveThreadsPageForUser(namespace, userId, toPageWindow(query));
+      const excludedUserIds = await this.moderation.getExcludedUserIds(namespace, userId);
+      const [activeThreads, total] = await this.data.findActiveThreadsPageForUser(
+        namespace,
+        userId,
+        toPageWindow(query),
+        excludedUserIds,
+      );
       if (!activeThreads.length) return paginated([], { page: query.page, limit: query.limit, total });
 
       const allUserIds = new Set<string>();
@@ -107,10 +119,14 @@ export class ChatService {
       if (!groupName) {
         throw new HttpException(CHAT_ERROR_MESSAGES.groupNameRequired, HttpStatus.BAD_REQUEST);
       }
+      await this.moderation.assertContentClean([groupName]);
 
       const uniqueMembers = Array.from(new Set(memberUserIds.filter((id) => id && id !== userId)));
       if (!uniqueMembers.length) {
         throw new HttpException(CHAT_ERROR_MESSAGES.groupMemberRequired, HttpStatus.BAD_REQUEST);
+      }
+      for (const memberId of uniqueMembers) {
+        await this.moderation.assertNotBlocked(namespace, userId, memberId);
       }
 
       const dirMap = await this.loadDirectoryProfileMap(namespace, [userId, ...uniqueMembers]);
@@ -207,12 +223,18 @@ export class ChatService {
       if (cleanName !== undefined && !cleanName) {
         throw new HttpException(CHAT_ERROR_MESSAGES.groupNameEmpty, HttpStatus.BAD_REQUEST);
       }
+      if (cleanName) {
+        await this.moderation.assertContentClean([cleanName]);
+      }
       if (dto.removeUserId && participants.length <= MIN_GROUP_PARTICIPANTS) {
         throw new HttpException(CHAT_ERROR_MESSAGES.groupMinimumParticipants, HttpStatus.BAD_REQUEST);
       }
 
       const existingUserIds = new Set(participants.map((p) => p.userId));
       const toAdd = Array.from(new Set((dto.addMemberUserIds ?? []).filter((id) => id && !existingUserIds.has(id))));
+      for (const memberId of toAdd) {
+        await this.moderation.assertNotBlocked(namespace, userId, memberId);
+      }
       const removeUserId = dto.removeUserId;
 
       await this.data.transaction(namespace, async (tx) => {
@@ -261,7 +283,13 @@ export class ChatService {
 
       await this.data.markParticipantRead(namespace, threadId, userId);
 
-      const [newestFirst, total] = await this.data.findMessagesPageForThread(namespace, threadId, toPageWindow(query));
+      const excludedUserIds = await this.moderation.getExcludedUserIds(namespace, userId);
+      const [newestFirst, total] = await this.data.findMessagesPageForThread(
+        namespace,
+        threadId,
+        toPageWindow(query),
+        excludedUserIds,
+      );
       const messages = newestFirst.reverse();
       const senderIds = Array.from(new Set(messages.map((m) => m.senderId)));
       const dirMap = await this.loadDirectoryProfileMap(namespace, senderIds);
@@ -288,6 +316,7 @@ export class ChatService {
       if (userId === targetRecipientId) {
         throw new HttpException(CHAT_ERROR_MESSAGES.cannotChatWithSelf, HttpStatus.BAD_REQUEST);
       }
+      await this.moderation.assertNotBlocked(namespace, userId, targetRecipientId);
 
       const recipientUser = await this.findDirectoryUser(namespace, targetRecipientId);
       if (!recipientUser) {
@@ -333,6 +362,9 @@ export class ChatService {
       if (!cleanContent && !mediaUrl) {
         throw new HttpException(CHAT_ERROR_MESSAGES.messageContentRequired, HttpStatus.BAD_REQUEST);
       }
+      if (cleanContent) {
+        await this.moderation.assertContentClean([cleanContent]);
+      }
       if (!cleanContent && mediaUrl) {
         cleanContent = getAttachmentPlaceholderText(mediaType);
       }
@@ -346,6 +378,12 @@ export class ChatService {
       const thread = await this.data.findThreadById(namespace, threadId);
       if (!thread) {
         throw new HttpException(CHAT_ERROR_MESSAGES.threadNotFound, HttpStatus.NOT_FOUND);
+      }
+      if (thread.type === ChatThreadType.DIRECT) {
+        const peerId = participants.find((p) => p.userId !== userId)?.userId;
+        if (peerId) {
+          await this.moderation.assertNotBlocked(namespace, userId, peerId);
+        }
       }
 
       const message = ChatMapper.toMessageEntity(
@@ -394,10 +432,12 @@ export class ChatService {
     try {
       this.logger.debug(`User ${userId} is searching campus members with body ${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
+      const excludedUserIds = await this.moderation.getExcludedUserIds(namespace, userId);
       const window = toPageWindow(query);
       const { profiles, total } = await this.userDirectory.searchDirectoryMembersPage(namespace, {
         query: query.query?.trim() || undefined,
         excludeUserId: userId,
+        excludeUserIds: excludedUserIds,
         skip: window.skip,
         take: window.take,
       });
@@ -432,6 +472,45 @@ export class ChatService {
       return isPlacementOfficerId(userId) ? buildPlacementOfficerDirectoryUser() : null;
     } catch (error) {
       rethrowServiceError(error, this.logger, `ChatService.findDirectoryUser userId=${userId} namespace=${namespace}`, "Could not load the campus member");
+    }
+  }
+
+  async getMessageForModeration(
+    namespace: string,
+    messageId: string,
+    callerId: string,
+  ): Promise<ChatModerationTarget> {
+    try {
+      this.logger.debug(`Loading chat message ${messageId} for moderation by ${callerId} in namespace ${namespace}`);
+      const message = await this.data.findMessageById(namespace, messageId);
+      if (!message) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      const participants = await this.data.getParticipants(namespace, message.threadId);
+      const isParticipant = participants.some((participant) => participant.userId === callerId);
+      if (!isParticipant) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      return {
+        exists: true,
+        targetAuthorId: message.senderId,
+        parentTargetId: message.threadId,
+        contentSnapshot: message.content || message.mediaUrl,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ChatService.getMessageForModeration messageId=${messageId}`, "Could not inspect the message");
+    }
+  }
+
+  async removeMessageForModeration(namespace: string, messageId: string, actorId: string): Promise<boolean> {
+    try {
+      this.logger.debug(`Moderator ${actorId} removing chat message ${messageId} in namespace ${namespace}`);
+      const message = await this.data.findMessageById(namespace, messageId);
+      if (!message) return false;
+      await this.data.softDeleteMessage(namespace, messageId, actorId);
+      return true;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ChatService.removeMessageForModeration messageId=${messageId}`, "Could not remove the message");
     }
   }
 }

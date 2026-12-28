@@ -98,6 +98,18 @@ export class ProjectRepository {
       );
     }
 
+    if (options?.excludedCreatorIds?.length) {
+      qb.andWhere("project.creatorId NOT IN (:...excludedCreatorIds)", {
+        excludedCreatorIds: options.excludedCreatorIds,
+      });
+    }
+
+    if (options?.excludedProjectIds?.length) {
+      qb.andWhere("project.id NOT IN (:...excludedProjectIds)", {
+        excludedProjectIds: options.excludedProjectIds,
+      });
+    }
+
     return qb.skip(window.skip).take(window.take).getManyAndCount();
   }
 

@@ -37,8 +37,11 @@ export class ConnectController {
   @ApiResponse({ status: HttpStatus.OK, description: "One page of events, earliest start first", type: [CampusEventResDto] })
   @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: CONNECT_API_DOCS.INVALID_PAGINATION })
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: CONNECT_API_DOCS.SERVER_ERROR })
-  async getEvents(@Query() query: PaginationQueryDto): Promise<ApiResponseDto<CampusEventResDto[]>> {
-    const result = await this.connectService.getEvents(query);
+  async getEvents(
+    @Query() query: PaginationQueryDto,
+    @CurrentUser() user?: JwtPayload,
+  ): Promise<ApiResponseDto<CampusEventResDto[]>> {
+    const result = await this.connectService.getEvents(query, user?.sub);
     return ApiResponseDto.success(result, "Events retrieved");
   }
 
@@ -110,8 +113,9 @@ export class ConnectController {
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: CONNECT_API_DOCS.SERVER_ERROR })
   async getOpportunities(
     @Query() query: OpportunityListQueryDto,
+    @CurrentUser() user?: JwtPayload,
   ): Promise<ApiResponseDto<CampusOpportunityResDto[]>> {
-    const result = await this.connectService.getOpportunities(query);
+    const result = await this.connectService.getOpportunities(query, user?.sub);
     return ApiResponseDto.success(result, "Opportunities retrieved");
   }
 

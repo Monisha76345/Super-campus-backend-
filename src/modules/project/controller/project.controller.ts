@@ -85,8 +85,9 @@ export class ProjectController {
   @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: "The project could not be loaded" })
   async getProject(
     @Param("id") id: string,
+    @CurrentUser() user?: JwtPayload,
   ): Promise<ApiResponseDto<ProjectResDto>> {
-    const result = await this.projectService.findById(id);
+    const result = await this.projectService.findById(id, user?.sub);
     return ApiResponseDto.success(result, "Success");
   }
 

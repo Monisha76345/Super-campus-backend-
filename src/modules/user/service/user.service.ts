@@ -2,13 +2,16 @@ import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } fro
 import { ConfigService, ConfigType } from "@nestjs/config";
 import tenantConfig from "src/config/tenant.config";
 import { hashPassword, verifyPassword } from "src/core/auth/utils/password.util";
+import { USER_REVOKED_TTL_SECONDS } from "src/core/common/constants/session-revocation.constants";
 import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { paginated } from "src/core/common/http/paginated";
 import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
+import { buildRevokedUserCacheKey } from "src/core/common/http/session-revocation.helper";
 import { MailService } from "src/core/mail/mail.service";
 import { OtpService } from "src/core/redis/otp.service";
+import { RedisService } from "src/core/redis/redis.service";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { getAuditContext } from "src/core/audit/audit-context";
 import {
@@ -82,6 +85,7 @@ export class UserService {
   constructor(
     private readonly data: UserDataService,
     private readonly otp: OtpService,
+    private readonly redis: RedisService,
     private readonly mail: MailService,
     private readonly config: ConfigService,
     @Inject(tenantConfig.KEY) private readonly tenant: ConfigType<typeof tenantConfig>,
@@ -819,6 +823,7 @@ export class UserService {
       user.lastLoggedIn = new Date();
       user.updatedBy = user.id;
       await this.data.saveUser(tenantId, user);
+      await this.redis.del(buildRevokedUserCacheKey(tenantId, user.id));
       return { kind: "ok", account: UserMapper.toSession(tenantId, directory, user) };
     } catch (error) {
       rethrowServiceError(error, this.logger, `UserService.acceptPassword tenantId=${tenantId} userId=${user.id}`, "Could not sign you in");
@@ -1132,6 +1137,7 @@ export class UserService {
       if (directory) {
         await this.removeGlobalLogin(namespace, directory.id);
       }
+      await this.redis.set(buildRevokedUserCacheKey(namespace, userId), "1", USER_REVOKED_TTL_SECONDS);
 
       const hardDeleteAfter = new Date(deletedAt.getTime() + ACCOUNT_DELETION_GRACE_DAYS * MS_PER_DAY);
       this.logger.log(
@@ -1219,6 +1225,63 @@ export class UserService {
       return await this.data.findUserIdsByRoles(namespace, roles);
     } catch (error) {
       rethrowServiceError(error, this.logger, `UserService.findUserIdsByRoles namespace=${namespace}`, "Could not load the users");
+    }
+  }
+
+  /**
+   * Suspends an account during content moderation: disables login & directory row,
+   * clears global lookup, soft-deletes push tokens, and revokes active JWT sessions.
+   */
+  async suspendAccountForModeration(
+    namespace: string,
+    targetUserId: string,
+    actorId: string,
+  ): Promise<boolean> {
+    try {
+      this.logger.debug(`User ${actorId} is suspending user ${targetUserId} in namespace ${namespace}`);
+      const existing = await this.data.findUserById(namespace, targetUserId);
+      if (!existing) {
+        return false;
+      }
+
+      await this.data.transaction(namespace, async (tx) => {
+        const user = await tx.findUserById(targetUserId);
+        if (!user) return;
+        user.status = AccountStatus.DISABLED;
+        user.updatedBy = actorId;
+        await tx.saveUser(user);
+
+        if (user.directoryId) {
+          const directory = await tx.findDirectoryById(user.directoryId);
+          if (directory) {
+            directory.status = DirectoryStatus.DISABLED;
+            directory.updatedBy = actorId;
+            await tx.saveDirectory(directory);
+          }
+        }
+      });
+
+      if (existing.directoryId) {
+        await this.removeGlobalLogin(namespace, existing.directoryId);
+      }
+
+      try {
+        await this.notifications.softDeleteDeviceTokensForUser(namespace, targetUserId, actorId);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`Could not soft-delete push tokens while suspending user ${targetUserId}: ${reason}`);
+      }
+
+      await this.redis.set(buildRevokedUserCacheKey(namespace, targetUserId), "1", USER_REVOKED_TTL_SECONDS);
+      this.logger.log(`Suspended user ${targetUserId} on ${namespace} by moderator ${actorId}`);
+      return true;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.suspendAccountForModeration userId=${targetUserId} namespace=${namespace}`,
+        "Could not suspend the user account",
+      );
     }
   }
 }

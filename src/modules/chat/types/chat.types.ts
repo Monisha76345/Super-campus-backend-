@@ -38,3 +38,10 @@ export interface ChatTransaction {
   restoreParticipants(threadId: string, userIds: string[], actorId: string): Promise<void>;
   softDeleteParticipant(threadId: string, userId: string, actorId: string): Promise<void>;
 }
+
+export interface ChatModerationTarget {
+  exists: boolean;
+  targetAuthorId: string | null;
+  parentTargetId: string | null;
+  contentSnapshot: string | null;
+}

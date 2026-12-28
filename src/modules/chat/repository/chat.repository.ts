@@ -41,14 +41,18 @@ export class ChatRepository {
   }
 
   /** Direct threads are listed only once a message has been sent in them; participants are attached per page. */
-  async findActiveThreadsPageForUser(userId: string, window: PageWindow): Promise<[ChatThread[], number]> {
+  async findActiveThreadsPageForUser(
+    userId: string,
+    window: PageWindow,
+    excludedUserIds?: string[],
+  ): Promise<[ChatThread[], number]> {
     const threadIdsSubQuery = this.manager
       .getRepository(ChatParticipant)
       .createQueryBuilder("cp")
       .select("cp.threadId")
       .where("cp.userId = :userId", { userId });
 
-    const [threads, total] = await this.manager
+    const qb = this.manager
       .getRepository(ChatThread)
       .createQueryBuilder("thread")
       .where(`thread.id IN (${threadIdsSubQuery.getQuery()})`)
@@ -59,7 +63,21 @@ export class ChatRepository {
             .orWhere("TRIM(COALESCE(thread.lastMessageText, '')) <> ''");
         }),
       )
-      .setParameters(threadIdsSubQuery.getParameters())
+      .setParameters(threadIdsSubQuery.getParameters());
+
+    if (excludedUserIds?.length) {
+      const blockedDirectSubQuery = this.manager
+        .getRepository(ChatParticipant)
+        .createQueryBuilder("bcp")
+        .select("bcp.threadId")
+        .where("bcp.userId IN (:...excludedUserIds)", { excludedUserIds });
+      qb.andWhere(
+        `(thread.type <> :directType OR thread.id NOT IN (${blockedDirectSubQuery.getQuery()}))`,
+        { directType: ChatThreadType.DIRECT, ...blockedDirectSubQuery.getParameters() },
+      );
+    }
+
+    const [threads, total] = await qb
       .orderBy("COALESCE(thread.lastMessageAt, thread.createdAt)", "DESC")
       .addOrderBy("thread.id", "DESC")
       .skip(window.skip)
@@ -78,13 +96,32 @@ export class ChatRepository {
   }
 
   /** Newest messages first, so page 1 is the latest window of the conversation. */
-  async findMessagesPageForThread(threadId: string, window: PageWindow): Promise<[ChatMessage[], number]> {
+  async findMessagesPageForThread(
+    threadId: string,
+    window: PageWindow,
+    excludedSenderIds?: string[],
+  ): Promise<[ChatMessage[], number]> {
     return this.manager.getRepository(ChatMessage).findAndCount({
-      where: { threadId },
+      where: {
+        threadId,
+        ...(excludedSenderIds?.length ? { senderId: Not(In(excludedSenderIds)) } : {}),
+      },
       order: { createdAt: "DESC", id: "DESC" },
       skip: window.skip,
       take: window.take,
     });
+  }
+
+  async findMessageById(id: string): Promise<ChatMessage | null> {
+    return this.manager.getRepository(ChatMessage).findOne({
+      where: { id },
+    });
+  }
+
+  async softDeleteMessage(id: string, actorId: string): Promise<void> {
+    const repo = this.manager.getRepository(ChatMessage);
+    await repo.update(id, { deletedBy: actorId, updatedBy: actorId });
+    await repo.softDelete(id);
   }
 
   async markParticipantRead(threadId: string, userId: string): Promise<void> {

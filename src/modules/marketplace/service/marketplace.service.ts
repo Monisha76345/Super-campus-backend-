@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import { getAuditContext } from "src/core/audit/audit-context";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
@@ -8,6 +8,8 @@ import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
+import { ModerationTargetType } from "src/modules/moderation/entity/enums/moderation-target-type.enum";
+import { ModerationPolicyService } from "src/modules/moderation/service/moderation-policy.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
 import { NotificationService } from "src/modules/notification/service/notification.service";
@@ -33,6 +35,7 @@ import { MarketplaceStatus } from "../entity/enums/marketplace-status.enum";
 import { MarketplaceItem } from "../entity/marketplace-item.model";
 import { isMarketplaceAdmin, resolveSellerName } from "../helpers/marketplace-member.helper";
 import { MarketplaceMapper } from "../mapper/marketplace.mapper";
+import type { MarketplaceModerationTarget } from "../types/marketplace.types";
 import { MarketplaceDataService } from "./marketplace-data.service";
 import { PaginatedResult } from "src/core/common/types/pagination.types";
 
@@ -44,6 +47,7 @@ export class MarketplaceService {
     private readonly data: MarketplaceDataService,
     private readonly tenantContext: TenantContextService,
     private readonly notifications: NotificationService,
+    @Inject(forwardRef(() => ModerationPolicyService)) private readonly moderation: ModerationPolicyService,
   ) {}
 
   async createItem(
@@ -52,6 +56,7 @@ export class MarketplaceService {
   ): Promise<MarketplaceItemResDto> {
     try {
       this.logger.debug(`User ${user.sub} is creating a marketplace listing body=${JSON.stringify(redactSecrets(dto))}`);
+      await this.moderation.assertContentClean([dto.title, dto.description]);
       const namespace = this.tenantContext.getTenantId();
       const item = MarketplaceMapper.toEntity(dto, {
         itemId: randomUUID(),
@@ -77,6 +82,12 @@ export class MarketplaceService {
     try {
       this.logger.debug(`User ${user.sub} is browsing marketplace listings query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
+      const excludedSellerIds = await this.moderation.getExcludedUserIds(namespace, user.sub);
+      const excludedItemIds = await this.moderation.getReportedTargetIds(
+        namespace,
+        user.sub,
+        ModerationTargetType.MARKETPLACE_ITEM,
+      );
       const [items, total] = await this.data.findPage(
         namespace,
         {
@@ -86,6 +97,8 @@ export class MarketplaceService {
           search: query.search,
           sellerRole: query.sellerRole,
           listingType: query.listingType,
+          excludedSellerIds,
+          excludedItemIds,
         },
         toPageWindow(query),
       );
@@ -125,6 +138,9 @@ export class MarketplaceService {
       this.logger.debug(`User ${user.sub} is loading marketplace item ${id}`);
       const namespace = this.tenantContext.getTenantId();
       const item = await this.requireItem(namespace, id);
+      if (item.sellerId !== user.sub) {
+        await this.moderation.assertNotBlocked(namespace, user.sub, item.sellerId);
+      }
       const like = await this.data.findLike(namespace, id, user.sub);
       return MarketplaceMapper.toResponse(item, !!like);
     } catch (error) {
@@ -210,7 +226,8 @@ export class MarketplaceService {
     try {
       this.logger.debug(`User ${user.sub} is toggling like on marketplace item ${itemId}`);
       const namespace = this.tenantContext.getTenantId();
-      await this.requireItem(namespace, itemId);
+      const item = await this.requireItem(namespace, itemId);
+      await this.moderation.assertNotBlocked(namespace, user.sub, item.sellerId);
 
       return await this.data.transaction(namespace, async (tx) => {
         const existingLike = await tx.findLike(itemId, user.sub);
@@ -284,6 +301,55 @@ export class MarketplaceService {
         this.logger,
         `MarketplaceService.toResponsesWithLikes userId=${userId}`,
         "Could not load the listings",
+      );
+    }
+  }
+
+  async getItemForModeration(namespace: string, itemId: string): Promise<MarketplaceModerationTarget> {
+    try {
+      this.logger.debug(`Loading marketplace item ${itemId} for moderation in namespace ${namespace}`);
+      const item = await this.data.findById(namespace, itemId);
+      if (!item || item.status === MarketplaceStatus.REJECTED) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      return {
+        exists: true,
+        targetAuthorId: item.sellerId,
+        parentTargetId: null,
+        contentSnapshot: `${item.title}: ${item.description}`,
+      };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.getItemForModeration itemId=${itemId}`,
+        "Could not inspect the listing",
+      );
+    }
+  }
+
+  async removeItemForModeration(
+    namespace: string,
+    itemId: string,
+    actorId: string,
+    reason?: string,
+  ): Promise<boolean> {
+    try {
+      this.logger.debug(`Moderator ${actorId} removing marketplace item ${itemId} in namespace ${namespace}`);
+      const item = await this.data.findById(namespace, itemId);
+      if (!item) return false;
+      item.status = MarketplaceStatus.REJECTED;
+      item.rejectionReason = reason?.trim() || DEFAULT_REJECTION_REASON;
+      item.updatedBy = actorId;
+      await this.data.save(namespace, item);
+      await this.data.transaction(namespace, (tx) => tx.softDeleteItem(itemId, actorId));
+      return true;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `MarketplaceService.removeItemForModeration itemId=${itemId}`,
+        "Could not remove the listing",
       );
     }
   }
