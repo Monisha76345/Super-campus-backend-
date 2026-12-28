@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import { getAuditContext } from "src/core/audit/audit-context";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
@@ -8,6 +8,8 @@ import { toPageWindow } from "src/core/common/http/pagination.helper";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
+import { ModerationTargetType } from "src/modules/moderation/entity/enums/moderation-target-type.enum";
+import { ModerationPolicyService } from "src/modules/moderation/service/moderation-policy.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
 import { NotificationService } from "src/modules/notification/service/notification.service";
@@ -34,7 +36,7 @@ import { Project } from "../entity/project.model";
 import { buildOrderId, buildTransactionId, resolveFundingTarget } from "../helpers/project-funding.helper";
 import { canManageProject, resolveCreatorProfile, resolveMemberIdentity } from "../helpers/project-member.helper";
 import { ProjectMapper } from "../mapper/project.mapper";
-import { CampusDirectoryProfile } from "../types/project.types";
+import { CampusDirectoryProfile, ProjectModerationTarget } from "../types/project.types";
 import { ProjectDataService } from "./project-data.service";
 import { PaginatedResult } from "src/core/common/types/pagination.types";
 import { ProjectContributionResDto } from "../dto/response/project.res.dto";
@@ -48,11 +50,13 @@ export class ProjectService {
     private readonly tenantContext: TenantContextService,
     private readonly notifications: NotificationService,
     private readonly userDirectory: UserDirectoryService,
+    @Inject(forwardRef(() => ModerationPolicyService)) private readonly moderation: ModerationPolicyService,
   ) {}
 
   async createProject(user: JwtPayload, dto: CreateProjectReqDto): Promise<ProjectResDto> {
     try {
       this.logger.debug(`User ${user.sub} is creating a project body=${JSON.stringify(redactSecrets(dto))}`);
+      await this.moderation.assertContentClean([dto.title, dto.shortDescription, dto.moreDetails]);
       const namespace = this.tenantContext.getTenantId();
       const projectId = randomUUID();
       const childParams = { projectId, actorId: user.sub };
@@ -96,6 +100,12 @@ export class ProjectService {
       this.logger.debug(`User ${user.sub} is listing projects query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
       const creatorId = query.mine && MINE_FILTER_TRUE_VALUES.includes(query.mine) ? user.sub : undefined;
+      const excludedCreatorIds = creatorId
+        ? []
+        : await this.moderation.getExcludedUserIds(namespace, user.sub);
+      const excludedProjectIds = creatorId
+        ? []
+        : await this.moderation.getReportedTargetIds(namespace, user.sub, ModerationTargetType.PROJECT);
 
       const [projects, total] = await this.data.findPage(
         namespace,
@@ -107,6 +117,8 @@ export class ProjectService {
           domain: query.domain,
           supportOffered: query.supportOffered,
           supportRequired: query.supportRequired,
+          excludedCreatorIds,
+          excludedProjectIds,
         },
         toPageWindow(query),
       );
@@ -128,11 +140,14 @@ export class ProjectService {
     }
   }
 
-  async findById(id: string): Promise<ProjectResDto> {
+  async findById(id: string, viewerUserId?: string): Promise<ProjectResDto> {
     try {
       this.logger.debug(`Loading project ${id}`);
       const namespace = this.tenantContext.getTenantId();
       const project = await this.requireProject(namespace, id);
+      if (viewerUserId && project.creatorId !== viewerUserId) {
+        await this.moderation.assertNotBlocked(namespace, viewerUserId, project.creatorId);
+      }
       return ProjectMapper.toResponse(project);
     } catch (error) {
       rethrowServiceError(error, this.logger, `ProjectService.findById projectId=${id}`, "Could not load the project");
@@ -176,6 +191,7 @@ export class ProjectService {
       if (!canManageProject(user, project.creatorId)) {
         throw new HttpException(PROJECT_UPDATE_FORBIDDEN_MESSAGE, HttpStatus.FORBIDDEN);
       }
+      await this.moderation.assertContentClean([dto.title, dto.shortDescription, dto.moreDetails]);
 
       const fundingChanged = dto.fundingTarget !== undefined || dto.supportNeeds !== undefined;
       const fundingTarget = fundingChanged
@@ -237,6 +253,7 @@ export class ProjectService {
       this.logger.debug(`User ${user.sub} is funding project ${id} body=${JSON.stringify(redactSecrets(body))}`);
       const namespace = this.tenantContext.getTenantId();
       const project = await this.requireProject(namespace, id);
+      await this.moderation.assertNotBlocked(namespace, user.sub, project.creatorId);
 
       const amount = Number(body.amount);
       if (!amount || amount <= 0) {
@@ -277,6 +294,7 @@ export class ProjectService {
       this.logger.debug(`User ${user.sub} is applying to project ${id} body=${JSON.stringify(redactSecrets(body))}`);
       const namespace = this.tenantContext.getTenantId();
       const project = await this.requireProject(namespace, id);
+      await this.moderation.assertNotBlocked(namespace, user.sub, project.creatorId);
 
       if (!body.roleApplied || !body.roleApplied.trim()) {
         throw new HttpException(ROLE_APPLIED_REQUIRED_MESSAGE, HttpStatus.BAD_REQUEST);
@@ -392,6 +410,46 @@ export class ProjectService {
         this.logger,
         `ProjectService.resolveDirectoryProfile userId=${user.sub}`,
         "Could not load your campus directory profile",
+      );
+    }
+  }
+
+  async getProjectForModeration(namespace: string, projectId: string): Promise<ProjectModerationTarget> {
+    try {
+      this.logger.debug(`Loading project ${projectId} for moderation in namespace ${namespace}`);
+      const project = await this.data.findById(namespace, projectId);
+      if (!project) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      return {
+        exists: true,
+        targetAuthorId: project.creatorId,
+        parentTargetId: null,
+        contentSnapshot: `${project.title}: ${project.shortDescription}`,
+      };
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ProjectService.getProjectForModeration projectId=${projectId}`,
+        "Could not inspect the project",
+      );
+    }
+  }
+
+  async removeProjectForModeration(namespace: string, projectId: string, actorId: string): Promise<boolean> {
+    try {
+      this.logger.debug(`Moderator ${actorId} removing project ${projectId} in namespace ${namespace}`);
+      const project = await this.data.findById(namespace, projectId);
+      if (!project) return false;
+      await this.data.transaction(namespace, (tx) => tx.softDeleteProject(projectId, actorId));
+      return true;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `ProjectService.removeProjectForModeration projectId=${projectId}`,
+        "Could not remove the project",
       );
     }
   }

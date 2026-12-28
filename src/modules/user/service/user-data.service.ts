@@ -197,12 +197,17 @@ export class UserDataService {
     namespace: string,
     directoryIds: string[],
     excludeUserId?: string,
+    excludeUserIds?: string[],
   ): Promise<UserAccount[]> {
     try {
       this.logger.debug(
         `Finding active users linked to ${directoryIds.length} directory row(s) except ${excludeUserId ?? "none"} on ${namespace}`,
       );
-      return await (await this.repo(namespace)).findActiveUsersByDirectoryIdsExcept(directoryIds, excludeUserId);
+      return await (await this.repo(namespace)).findActiveUsersByDirectoryIdsExcept(
+        directoryIds,
+        excludeUserId,
+        excludeUserIds,
+      );
     } catch (error) {
       rethrowServiceError(
         error,

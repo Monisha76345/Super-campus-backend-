@@ -32,6 +32,7 @@ export interface DirectoryMemberPageSearch {
   role?: DirectoryRole;
   batch?: string;
   excludeUserId?: string;
+  excludeUserIds?: string[];
   skip: number;
   take: number;
 }
@@ -47,6 +48,7 @@ export interface DirectoryMemberPageFilter {
   role?: DirectoryRole;
   batch?: string;
   excludeUserId?: string;
+  excludeUserIds?: string[];
   skip: number;
   take: number;
 }

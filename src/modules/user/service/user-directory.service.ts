@@ -64,6 +64,7 @@ export class UserDirectoryService {
         role: search.role,
         batch: search.batch,
         excludeUserId: search.excludeUserId,
+        excludeUserIds: search.excludeUserIds,
         skip: search.skip,
         take: search.take,
       });
@@ -72,6 +73,7 @@ export class UserDirectoryService {
         namespace,
         directories.map((directory) => directory.id),
         search.excludeUserId,
+        search.excludeUserIds,
       );
       if (!users.length) return { profiles: [], total };
       const photos = await this.data.findProfilePhotosByUserIds(namespace, users.map((user) => user.id));

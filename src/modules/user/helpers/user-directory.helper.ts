@@ -49,3 +49,10 @@ export function toDirectorySearchPattern(query: string | undefined): string | un
   const cleaned = query?.trim().toLowerCase();
   return cleaned ? `%${cleaned}%` : undefined;
 }
+
+export function mergeExcludedUserIds(
+  excludeUserId: string | undefined,
+  excludeUserIds: string[] | undefined,
+): string[] {
+  return Array.from(new Set([excludeUserId ?? "", ...(excludeUserIds ?? [])].filter(Boolean)));
+}

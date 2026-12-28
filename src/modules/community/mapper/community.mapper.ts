@@ -8,9 +8,21 @@ import { formatUsnStyleName } from "../helpers/community-author.helper";
 import type { NewPostInput, PostCommentItem } from "../types/community.types";
 
 export class CommunityMapper {
-  static toResponse(post: CommunityPost, currentUserId: string): CommunityPostResDto {
+  static toResponse(
+    post: CommunityPost,
+    currentUserId: string,
+    excludedAuthorIds?: Set<string>,
+    excludedCommentIds?: Set<string>,
+  ): CommunityPostResDto {
     const likedList = Array.isArray(post.likedUserIds) ? post.likedUserIds : [];
-    const commentsList = Array.isArray(post.comments) ? post.comments : [];
+    const rawComments = Array.isArray(post.comments) ? post.comments : [];
+    const hasExclusions = Boolean(excludedAuthorIds?.size || excludedCommentIds?.size);
+    const commentsList = hasExclusions
+      ? rawComments.filter(
+          (comment) =>
+            !excludedAuthorIds?.has(comment.authorId) && !excludedCommentIds?.has(comment.id),
+        )
+      : rawComments;
     const media = Array.isArray(post.mediaUrls) ? post.mediaUrls : [];
 
     let displayName = post.authorName;
@@ -37,7 +49,7 @@ export class CommunityMapper {
       status: post.status,
       rejectionReason: post.rejectionReason,
       likeCount: post.likeCount || likedList.length,
-      commentCount: post.commentCount || commentsList.length,
+      commentCount: hasExclusions ? commentsList.length : post.commentCount || rawComments.length,
       isLikedByMe: likedList.includes(currentUserId),
       comments: commentsList,
       createdAt: post.createdAt ? new Date(post.createdAt).toISOString() : new Date().toISOString(),

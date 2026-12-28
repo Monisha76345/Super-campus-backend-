@@ -14,6 +14,20 @@ export interface CommunityFeedFilter {
   authorIds?: string[];
   clubLeadUserIds?: string[];
   useClubKeywordFallback?: boolean;
+  excludedAuthorIds?: string[];
+  excludedPostIds?: string[];
+}
+
+export interface CommunityModerationTarget {
+  exists: boolean;
+  targetAuthorId: string | null;
+  parentTargetId: string | null;
+  contentSnapshot: string | null;
+}
+
+export interface StoryFeedExclusionFilter {
+  excludedAuthorIds?: string[];
+  excludedStoryIds?: string[];
 }
 
 export interface AuthorAccountRecord {

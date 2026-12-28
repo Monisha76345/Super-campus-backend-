@@ -48,6 +48,15 @@ export interface ProjectListFilters {
   domain?: string;
   supportOffered?: string;
   supportRequired?: string;
+  excludedCreatorIds?: string[];
+  excludedProjectIds?: string[];
+}
+
+export interface ProjectModerationTarget {
+  exists: boolean;
+  targetAuthorId: string | null;
+  parentTargetId: string | null;
+  contentSnapshot: string | null;
 }
 
 /** Project writes available inside one campus-database transaction. */

@@ -29,6 +29,7 @@ import { ConnectModule } from "./modules/connect/connect.module";
 import { CommunityModule } from "./modules/community/community.module";
 import { SportsModule } from "./modules/sports/sports.module";
 import { FoodModule } from "./modules/food/food.module";
+import { ModerationModule } from "./modules/moderation/moderation.module";
 import { StoreModule } from "./modules/store/store.module";
 import { NotificationModule } from "./modules/notification/notification.module";
 
@@ -53,6 +54,7 @@ import { NotificationModule } from "./modules/notification/notification.module";
     MarketplaceModule,
     ConnectModule,
     CommunityModule,
+    ModerationModule,
     SportsModule,
     FoodModule,
     StoreModule,

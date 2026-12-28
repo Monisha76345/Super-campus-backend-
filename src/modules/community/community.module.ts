@@ -1,8 +1,9 @@
-import { Module, OnModuleInit } from "@nestjs/common";
+import { forwardRef, Module, OnModuleInit } from "@nestjs/common";
 import { registerEntities } from "src/core/database/entities.registry";
 import { TenantModule } from "src/core/tenant/tenant.module";
 import { ChatModule } from "src/modules/chat/chat.module";
 import { ConnectModule } from "src/modules/connect/connect.module";
+import { ModerationModule } from "src/modules/moderation/moderation.module";
 import { NotificationModule } from "src/modules/notification/notification.module";
 import { UserModule } from "src/modules/user/user.module";
 import { CommunityStoryController } from "./controller/community-story.controller";
@@ -16,10 +17,17 @@ import { CommunityDataService } from "./service/community-data.service";
 import { CommunityService } from "./service/community.service";
 
 @Module({
-  imports: [TenantModule, ConnectModule, UserModule, ChatModule, NotificationModule],
+  imports: [
+    TenantModule,
+    ConnectModule,
+    UserModule,
+    ChatModule,
+    NotificationModule,
+    forwardRef(() => ModerationModule),
+  ],
   controllers: [CommunityController, CommunityStoryController],
   providers: [CommunityService, CommunityDataService, CommunityStoryService, CommunityStoryDataService],
-  exports: [CommunityService],
+  exports: [CommunityService, CommunityStoryService],
 })
 export class CommunityModule implements OnModuleInit {
   onModuleInit(): void {

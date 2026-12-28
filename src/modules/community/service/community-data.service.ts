@@ -67,6 +67,20 @@ export class CommunityDataService {
     }
   }
 
+  async findPostContainingComment(namespace: string, commentId: string): Promise<CommunityPost | null> {
+    try {
+      this.logger.debug(`Searching post containing comment ${commentId} in namespace ${namespace}`);
+      return await (await this.repo(namespace)).findPostContainingComment(namespace, commentId);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `CommunityDataService.findPostContainingComment commentId=${commentId} namespace=${namespace}`,
+        "Could not load the comment",
+      );
+    }
+  }
+
   async softDelete(namespace: string, id: string, actorId: string): Promise<void> {
     try {
       this.logger.debug(`User ${actorId} is soft deleting community post ${id} in namespace ${namespace}`);

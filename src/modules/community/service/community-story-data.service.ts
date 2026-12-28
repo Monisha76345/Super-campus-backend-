@@ -4,6 +4,7 @@ import { DbClientService } from "src/core/database/db-client.service";
 import { CommunityStory } from "../entity/community-story.model";
 import { CommunityStoryView } from "../entity/community-story-view.model";
 import { CommunityStoryRepository } from "../repository/community-story.repository";
+import type { StoryFeedExclusionFilter } from "../types/community.types";
 
 @Injectable()
 export class CommunityStoryDataService {
@@ -39,10 +40,16 @@ export class CommunityStoryDataService {
     }
   }
 
-  async findActiveStories(namespace: string, viewerId: string, now: Date, limit: number): Promise<CommunityStory[]> {
+  async findActiveStories(
+    namespace: string,
+    viewerId: string,
+    now: Date,
+    limit: number,
+    exclusions?: StoryFeedExclusionFilter,
+  ): Promise<CommunityStory[]> {
     try {
       this.logger.debug(`Loading active stories for viewer ${viewerId} in namespace ${namespace} (limit=${limit})`);
-      return await (await this.repo(namespace)).findActiveStories(namespace, viewerId, now, limit);
+      return await (await this.repo(namespace)).findActiveStories(namespace, viewerId, now, limit, exclusions);
     } catch (error) {
       rethrowServiceError(error, this.logger, `CommunityStoryDataService.findActiveStories viewerId=${viewerId} namespace=${namespace}`, "Could not load stories");
     }

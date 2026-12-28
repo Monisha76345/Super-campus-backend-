@@ -1,0 +1,6 @@
+export enum ModerationReportStatus {
+  PENDING = "PENDING",
+  REVIEWING = "REVIEWING",
+  ACTION_TAKEN = "ACTION_TAKEN",
+  DISMISSED = "DISMISSED",
+}

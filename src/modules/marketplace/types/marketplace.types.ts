@@ -16,6 +16,15 @@ export interface MarketplaceListFilters {
   search?: string;
   sellerRole?: string;
   listingType?: string;
+  excludedSellerIds?: string[];
+  excludedItemIds?: string[];
+}
+
+export interface MarketplaceModerationTarget {
+  exists: boolean;
+  targetAuthorId: string | null;
+  parentTargetId: string | null;
+  contentSnapshot: string | null;
 }
 
 export interface MarketplaceItemEntityParams {

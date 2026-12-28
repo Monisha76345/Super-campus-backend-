@@ -1,0 +1,6 @@
+export enum ModerationAction {
+  NONE = "NONE",
+  CONTENT_REMOVED = "CONTENT_REMOVED",
+  USER_SUSPENDED = "USER_SUSPENDED",
+  WARNED = "WARNED",
+}

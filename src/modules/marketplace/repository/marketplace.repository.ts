@@ -68,6 +68,18 @@ export class MarketplaceRepository {
       );
     }
 
+    if (options?.excludedSellerIds?.length) {
+      qb.andWhere("item.sellerId NOT IN (:...excludedSellerIds)", {
+        excludedSellerIds: options.excludedSellerIds,
+      });
+    }
+
+    if (options?.excludedItemIds?.length) {
+      qb.andWhere("item.id NOT IN (:...excludedItemIds)", {
+        excludedItemIds: options.excludedItemIds,
+      });
+    }
+
     return qb.skip(window.skip).take(window.take).getManyAndCount();
   }
 

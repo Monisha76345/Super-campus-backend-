@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
 import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { paginated } from "src/core/common/http/paginated";
@@ -7,6 +7,8 @@ import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import type { PageWindow, PaginatedResult } from "src/core/common/types/pagination.types";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
+import { ModerationTargetType } from "src/modules/moderation/entity/enums/moderation-target-type.enum";
+import { ModerationPolicyService } from "src/modules/moderation/service/moderation-policy.service";
 import { NotificationCategory } from "src/modules/notification/entity/enums/notification-category.enum";
 import { NotificationType } from "src/modules/notification/entity/enums/notification-type.enum";
 import { NotificationService } from "src/modules/notification/service/notification.service";
@@ -30,6 +32,7 @@ import {
   UNKNOWN_ACTOR_NAME,
 } from "../constants/connect.constants";
 import { CampusClub } from "../entity/campus-club.model";
+import { ClubStatus } from "../entity/enums/club-status.enum";
 import { ConnectionAction } from "../entity/enums/connection-action.enum";
 import { ConnectionStatus } from "../entity/enums/connection-status.enum";
 import { MemberConnectionStatus } from "../entity/enums/member-connection-status.enum";
@@ -63,6 +66,8 @@ import { ConnectMapper } from "../mapper/connect.mapper";
 import { CampusConnection } from "../entity/campus-connection.model";
 import type {
   ClubMemberItem,
+  ConnectFeedExclusionFilter,
+  ConnectModerationTarget,
   ConnectionLookup,
   ConnectionMemberRecord,
   MemberRecord,
@@ -77,13 +82,17 @@ export class ConnectService {
     private readonly tenantContext: TenantContextService,
     private readonly notifications: NotificationService,
     private readonly userDirectory: UserDirectoryService,
+    @Inject(forwardRef(() => ModerationPolicyService)) private readonly moderation: ModerationPolicyService,
   ) {}
 
-  async getEvents(query: PaginationQueryDto): Promise<PaginatedResult<CampusEventResDto>> {
+  async getEvents(query: PaginationQueryDto, userId?: string): Promise<PaginatedResult<CampusEventResDto>> {
     try {
       this.logger.debug(`Loading campus events query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const [events, total] = await this.data.findEventsPage(namespace, toPageWindow(query));
+      const exclusions = userId
+        ? await this.loadFeedExclusions(namespace, userId, ModerationTargetType.EVENT)
+        : undefined;
+      const [events, total] = await this.data.findEventsPage(namespace, toPageWindow(query), exclusions);
       return paginated(events.map((event) => ConnectMapper.toEventResponse(event)), {
         page: query.page,
         limit: query.limit,
@@ -97,6 +106,7 @@ export class ConnectService {
   async createEvent(userId: string, body: CreateEventReqDto): Promise<CampusEventResDto> {
     try {
       this.logger.debug(`User ${userId} is publishing a campus event body=${JSON.stringify(redactSecrets(body))}`);
+      await this.moderation.assertContentClean([body.title, body.description, body.venue]);
       const namespace = this.tenantContext.getTenantId();
       const startDate = new Date(body.startsAt);
       const endDate = new Date(body.endsAt);
@@ -123,7 +133,10 @@ export class ConnectService {
     try {
       this.logger.debug(`User ${userId} is loading campus clubs query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const [clubs, total] = await this.loadActiveClubsPage(namespace, toPageWindow(query));
+      const exclusions = userId
+        ? await this.loadFeedExclusions(namespace, userId, ModerationTargetType.CLUB)
+        : undefined;
+      const [clubs, total] = await this.loadActiveClubsPage(namespace, toPageWindow(query), exclusions);
       return paginated(clubs.map((club) => this.toClubResponse(club, userId)), {
         page: query.page,
         limit: query.limit,
@@ -195,6 +208,7 @@ export class ConnectService {
   async createClub(userId: string, body: CreateClubReqDto): Promise<CampusClubResDto> {
     try {
       this.logger.debug(`User ${userId} is creating a club body=${JSON.stringify(redactSecrets(body))}`);
+      await this.moderation.assertContentClean([body.name, body.description, body.overview]);
       const namespace = this.tenantContext.getTenantId();
       let fullName = body.leadName?.trim() || "";
       let usn: string | null = null;
@@ -235,11 +249,14 @@ export class ConnectService {
     }
   }
 
-  async getOpportunities(query: OpportunityListQueryDto): Promise<PaginatedResult<CampusOpportunityResDto>> {
+  async getOpportunities(query: OpportunityListQueryDto, userId?: string): Promise<PaginatedResult<CampusOpportunityResDto>> {
     try {
       this.logger.debug(`Loading opportunities query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
-      const [list, total] = await this.data.findOpportunitiesPage(namespace, query.type, toPageWindow(query));
+      const exclusions = userId
+        ? await this.loadFeedExclusions(namespace, userId, ModerationTargetType.OPPORTUNITY)
+        : undefined;
+      const [list, total] = await this.data.findOpportunitiesPage(namespace, query.type, toPageWindow(query), exclusions);
       const userIds = Array.from(new Set(list.map((o) => o.createdBy).filter((id) => !isSystemCreator(id))));
       const creatorProfiles = await this.userDirectory.findUserDirectoryProfiles(namespace, userIds);
       const creatorMap = buildCreatorProfileMap(toMemberRecords(creatorProfiles));
@@ -256,6 +273,12 @@ export class ConnectService {
   async createOpportunity(userId: string, body: CreateOpportunityReqDto): Promise<CampusOpportunityResDto> {
     try {
       this.logger.debug(`User ${userId} is publishing an opportunity body=${JSON.stringify(redactSecrets(body))}`);
+      await this.moderation.assertContentClean([
+        body.title,
+        body.company,
+        body.description,
+        body.skillsAndEligibility,
+      ]);
       const namespace = this.tenantContext.getTenantId();
       let deadlineDate: Date | null = null;
       if (body.deadline && body.deadline.trim()) {
@@ -288,11 +311,15 @@ export class ConnectService {
     try {
       this.logger.debug(`User ${currentUserId} is searching members query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
+      const excludedUserIds = currentUserId
+        ? await this.moderation.getExcludedUserIds(namespace, currentUserId)
+        : [];
       const window = toPageWindow(query);
-      // Exclude the current user so they never see their own profile in discovery
+      // Exclude the current user and blocked users so they never appear in discovery
       const page = await this.userDirectory.searchDirectoryMembersPage(namespace, {
         ...buildMemberSearchFilter({ role: query.role, batch: query.batch, query: query.q }),
         excludeUserId: currentUserId,
+        excludeUserIds: excludedUserIds,
         skip: window.skip,
         take: window.take,
       });
@@ -322,6 +349,7 @@ export class ConnectService {
     try {
       this.logger.debug(`User ${currentUserId} is loading member ${targetUserId}`);
       const namespace = this.tenantContext.getTenantId();
+      await this.moderation.assertNotBlocked(namespace, currentUserId, targetUserId);
       const member = await this.findMember(namespace, targetUserId);
       if (!member) {
         throw new HttpException(CONNECT_MESSAGES.MEMBER_NOT_FOUND, HttpStatus.NOT_FOUND);
@@ -357,6 +385,7 @@ export class ConnectService {
       if (requesterId === receiverId) {
         throw new HttpException(CONNECT_MESSAGES.CANNOT_CONNECT_SELF, HttpStatus.BAD_REQUEST);
       }
+      await this.moderation.assertNotBlocked(namespace, requesterId, receiverId);
 
       const target = await this.findMember(namespace, receiverId);
       if (!target) {
@@ -518,14 +547,20 @@ export class ConnectService {
     return ConnectMapper.toClubResponse(club, isJoined, members, achievements);
   }
 
-  private async loadActiveClubsPage(namespace: string, window: PageWindow): Promise<[CampusClub[], number]> {
+  private async loadActiveClubsPage(
+    namespace: string,
+    window: PageWindow,
+    exclusions?: ConnectFeedExclusionFilter,
+  ): Promise<[CampusClub[], number]> {
     try {
       this.logger.debug(`Loading active clubs in namespace ${namespace} (skip=${window.skip}, take=${window.take})`);
-      const [clubs, total] = await this.data.findActiveClubsPage(namespace, window);
-      if (total > 0) return [clubs, total];
+      const [clubs, total] = await this.data.findActiveClubsPage(namespace, window, exclusions);
+      if (total > 0 || exclusions?.excludedCreatorIds?.length || exclusions?.excludedTargetIds?.length) {
+        return [clubs, total];
+      }
       this.logger.log(`No active clubs in namespace ${namespace}; seeding the default clubs`);
       await this.data.saveClubs(namespace, ConnectMapper.toClubSeedEntities(DEFAULT_CLUBS));
-      return await this.data.findActiveClubsPage(namespace, window);
+      return await this.data.findActiveClubsPage(namespace, window, exclusions);
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectService.loadActiveClubsPage namespace=${namespace}`, "Could not load clubs");
     }
@@ -614,6 +649,113 @@ export class ConnectService {
       return connectionMap;
     } catch (error) {
       rethrowServiceError(error, this.logger, `ConnectService.loadConnectionLookup userId=${userId} namespace=${namespace}`, "Could not load members");
+    }
+  }
+
+  private async loadFeedExclusions(
+    namespace: string,
+    userId: string,
+    targetType: ModerationTargetType,
+  ): Promise<ConnectFeedExclusionFilter> {
+    try {
+      this.logger.debug(`Loading moderation exclusions for user ${userId} targetType=${targetType}`);
+      const excludedCreatorIds = await this.moderation.getExcludedUserIds(namespace, userId);
+      const excludedTargetIds = await this.moderation.getReportedTargetIds(namespace, userId, targetType);
+      return { excludedCreatorIds, excludedTargetIds };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.loadFeedExclusions userId=${userId}`, "Could not load feed filters");
+    }
+  }
+
+  async getClubForModeration(namespace: string, clubId: string): Promise<ConnectModerationTarget> {
+    try {
+      this.logger.debug(`Loading club ${clubId} for moderation in namespace ${namespace}`);
+      const club = await this.data.findClubById(namespace, clubId);
+      if (!club || club.status === ClubStatus.INACTIVE) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      const authorId = club.leadUserId || (isSystemCreator(club.createdBy) ? null : club.createdBy);
+      return {
+        exists: true,
+        targetAuthorId: authorId,
+        parentTargetId: null,
+        contentSnapshot: `${club.name}: ${club.description}`,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getClubForModeration clubId=${clubId}`, "Could not inspect the club");
+    }
+  }
+
+  async getEventForModeration(namespace: string, eventId: string): Promise<ConnectModerationTarget> {
+    try {
+      this.logger.debug(`Loading event ${eventId} for moderation in namespace ${namespace}`);
+      const event = await this.data.findEventById(namespace, eventId);
+      if (!event) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      return {
+        exists: true,
+        targetAuthorId: isSystemCreator(event.createdBy) ? null : event.createdBy,
+        parentTargetId: null,
+        contentSnapshot: `${event.title}: ${event.description}`,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getEventForModeration eventId=${eventId}`, "Could not inspect the event");
+    }
+  }
+
+  async getOpportunityForModeration(namespace: string, opportunityId: string): Promise<ConnectModerationTarget> {
+    try {
+      this.logger.debug(`Loading opportunity ${opportunityId} for moderation in namespace ${namespace}`);
+      const opp = await this.data.findOpportunityById(namespace, opportunityId);
+      if (!opp) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      return {
+        exists: true,
+        targetAuthorId: isSystemCreator(opp.createdBy) ? null : opp.createdBy,
+        parentTargetId: null,
+        contentSnapshot: `${opp.title} (${opp.company}): ${opp.description}`,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.getOpportunityForModeration opportunityId=${opportunityId}`, "Could not inspect the opportunity");
+    }
+  }
+
+  async removeClubForModeration(namespace: string, clubId: string): Promise<boolean> {
+    try {
+      this.logger.debug(`Moderator deactivating club ${clubId} in namespace ${namespace}`);
+      const club = await this.data.findClubById(namespace, clubId);
+      if (!club) return false;
+      club.status = ClubStatus.INACTIVE;
+      await this.data.saveClub(namespace, club);
+      return true;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.removeClubForModeration clubId=${clubId}`, "Could not remove the club");
+    }
+  }
+
+  async removeEventForModeration(namespace: string, eventId: string): Promise<boolean> {
+    try {
+      this.logger.debug(`Moderator deleting event ${eventId} in namespace ${namespace}`);
+      const event = await this.data.findEventById(namespace, eventId);
+      if (!event) return false;
+      await this.data.deleteEvent(namespace, eventId);
+      return true;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.removeEventForModeration eventId=${eventId}`, "Could not remove the event");
+    }
+  }
+
+  async removeOpportunityForModeration(namespace: string, opportunityId: string): Promise<boolean> {
+    try {
+      this.logger.debug(`Moderator deleting opportunity ${opportunityId} in namespace ${namespace}`);
+      const opp = await this.data.findOpportunityById(namespace, opportunityId);
+      if (!opp) return false;
+      await this.data.deleteOpportunity(namespace, opportunityId);
+      return true;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.removeOpportunityForModeration opportunityId=${opportunityId}`, "Could not remove the opportunity");
     }
   }
 }

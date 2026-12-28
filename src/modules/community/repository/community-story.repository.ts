@@ -2,6 +2,7 @@ import { EntityManager, In } from "typeorm";
 import { CommunityStory } from "../entity/community-story.model";
 import { CommunityStoryView } from "../entity/community-story-view.model";
 import { PostVisibility } from "../entity/enums/post-visibility.enum";
+import type { StoryFeedExclusionFilter } from "../types/community.types";
 
 export class CommunityStoryRepository {
   constructor(private readonly manager: EntityManager) {}
@@ -15,8 +16,14 @@ export class CommunityStoryRepository {
   }
 
   /** Newest first, so the row cap drops the oldest stories rather than the freshest ones. */
-  async findActiveStories(campusId: string, viewerId: string, now: Date, limit: number): Promise<CommunityStory[]> {
-    return this.manager
+  async findActiveStories(
+    campusId: string,
+    viewerId: string,
+    now: Date,
+    limit: number,
+    exclusions?: StoryFeedExclusionFilter,
+  ): Promise<CommunityStory[]> {
+    const qb = this.manager
       .getRepository(CommunityStory)
       .createQueryBuilder("story")
       .where("story.campusId = :campusId", { campusId })
@@ -25,7 +32,21 @@ export class CommunityStoryRepository {
       .andWhere("(story.visibility <> :onlyMe OR story.authorId = :viewerId)", {
         onlyMe: PostVisibility.ONLY_ME,
         viewerId,
-      })
+      });
+
+    if (exclusions?.excludedAuthorIds?.length) {
+      qb.andWhere("story.authorId NOT IN (:...excludedAuthorIds)", {
+        excludedAuthorIds: exclusions.excludedAuthorIds,
+      });
+    }
+
+    if (exclusions?.excludedStoryIds?.length) {
+      qb.andWhere("story.id NOT IN (:...excludedStoryIds)", {
+        excludedStoryIds: exclusions.excludedStoryIds,
+      });
+    }
+
+    return qb
       .orderBy("story.createdAt", "DESC")
       .addOrderBy("story.id", "ASC")
       .take(limit)

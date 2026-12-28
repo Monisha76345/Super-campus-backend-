@@ -67,3 +67,15 @@ export interface ConnectionLookup {
   connectionId: string;
   isRequester: boolean;
 }
+
+export interface ConnectFeedExclusionFilter {
+  excludedCreatorIds?: string[];
+  excludedTargetIds?: string[];
+}
+
+export interface ConnectModerationTarget {
+  exists: boolean;
+  targetAuthorId: string | null;
+  parentTargetId: string | null;
+  contentSnapshot: string | null;
+}

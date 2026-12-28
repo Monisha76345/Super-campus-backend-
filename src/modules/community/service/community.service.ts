@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import { getAuditContext } from "src/core/audit/audit-context";
 import { JwtPayload } from "src/core/common/decorators/current-user.decorator";
@@ -9,6 +9,8 @@ import { rethrowServiceError } from "src/core/common/http/service-error";
 import type { PaginatedResult } from "src/core/common/types/pagination.types";
 import { TenantContextService } from "src/core/tenant/tenant-context.service";
 import { ConnectService } from "src/modules/connect/service/connect.service";
+import { ModerationTargetType } from "src/modules/moderation/entity/enums/moderation-target-type.enum";
+import { ModerationPolicyService } from "src/modules/moderation/service/moderation-policy.service";
 import { UserDirectoryService } from "src/modules/user/service/user-directory.service";
 import { POST_DELETE_FORBIDDEN_MESSAGE, POST_NOT_FOUND_MESSAGE } from "../constants/community.constants";
 import { AddCommentDto } from "../dto/request/add-comment.req.dto";
@@ -30,7 +32,11 @@ import {
   resolveCommentAuthorName,
 } from "../helpers/community-author.helper";
 import { CommunityMapper } from "../mapper/community.mapper";
-import type { AuthorDirectoryInfo, CommunityFeedFilter } from "../types/community.types";
+import type {
+  AuthorDirectoryInfo,
+  CommunityFeedFilter,
+  CommunityModerationTarget,
+} from "../types/community.types";
 import { CommunityDataService } from "./community-data.service";
 
 @Injectable()
@@ -42,11 +48,13 @@ export class CommunityService {
     private readonly tenantContext: TenantContextService,
     private readonly connect: ConnectService,
     private readonly userDirectory: UserDirectoryService,
+    @Inject(forwardRef(() => ModerationPolicyService)) private readonly moderation: ModerationPolicyService,
   ) {}
 
   async createPost(user: JwtPayload, dto: CreatePostDto): Promise<CommunityPostResDto> {
     try {
       this.logger.debug(`User ${user.sub} is creating a community post body=${JSON.stringify(redactSecrets(dto))}`);
+      await this.moderation.assertContentClean([dto.content]);
       const namespace = this.tenantContext.getTenantId();
 
       let authorInfo: AuthorDirectoryInfo | null = null;
@@ -80,12 +88,34 @@ export class CommunityService {
       this.logger.debug(`User ${user.sub} is loading the community feed query=${JSON.stringify(redactSecrets(query))}`);
       const namespace = this.tenantContext.getTenantId();
       const filter = await this.buildFeedFilter(query.tab, user.sub);
+      const excludedAuthorIds = await this.moderation.getExcludedUserIds(namespace, user.sub);
+      const excludedPostIds = await this.moderation.getReportedTargetIds(
+        namespace,
+        user.sub,
+        ModerationTargetType.POST,
+      );
+      const excludedCommentIds = await this.moderation.getReportedTargetIds(
+        namespace,
+        user.sub,
+        ModerationTargetType.COMMENT,
+      );
+      if (excludedAuthorIds.length) {
+        filter.excludedAuthorIds = excludedAuthorIds;
+      }
+      if (excludedPostIds.length) {
+        filter.excludedPostIds = excludedPostIds;
+      }
+      const excludedSet = new Set(excludedAuthorIds);
+      const excludedCommentSet = new Set(excludedCommentIds);
       const [posts, total] = await this.data.findFeedPostsPage(namespace, filter, toPageWindow(query));
-      return paginated(posts.map((post) => CommunityMapper.toResponse(post, user.sub)), {
-        page: query.page,
-        limit: query.limit,
-        total,
-      });
+      return paginated(
+        posts.map((post) => CommunityMapper.toResponse(post, user.sub, excludedSet, excludedCommentSet)),
+        {
+          page: query.page,
+          limit: query.limit,
+          total,
+        },
+      );
     } catch (error) {
       rethrowServiceError(error, this.logger, `CommunityService.getFeed userId=${user.sub} tab=${query.tab}`, "Could not load the feed");
     }
@@ -125,6 +155,7 @@ export class CommunityService {
       this.logger.debug(`User ${user.sub} is toggling a like on community post ${postId}`);
       const namespace = this.tenantContext.getTenantId();
       const post = await this.requirePost(namespace, postId);
+      await this.moderation.assertNotBlocked(namespace, user.sub, post.authorId);
 
       const likedList = Array.isArray(post.likedUserIds) ? [...post.likedUserIds] : [];
       const index = likedList.indexOf(user.sub);
@@ -160,8 +191,14 @@ export class CommunityService {
   ): Promise<CommunityPostResDto> {
     try {
       this.logger.debug(`User ${user.sub} is commenting on community post ${postId} body=${JSON.stringify(redactSecrets(dto))}`);
+      await this.moderation.assertContentClean([dto.content]);
       const namespace = this.tenantContext.getTenantId();
       const post = await this.requirePost(namespace, postId);
+      await this.moderation.assertNotBlocked(namespace, user.sub, post.authorId);
+      const excludedSet = new Set(await this.moderation.getExcludedUserIds(namespace, user.sub));
+      const excludedCommentSet = new Set(
+        await this.moderation.getReportedTargetIds(namespace, user.sub, ModerationTargetType.COMMENT),
+      );
 
       const commentsList = Array.isArray(post.comments) ? [...post.comments] : [];
       commentsList.push(
@@ -172,7 +209,7 @@ export class CommunityService {
       post.updatedBy = user.sub;
 
       const saved = await this.data.savePost(namespace, post);
-      return CommunityMapper.toResponse(saved, user.sub);
+      return CommunityMapper.toResponse(saved, user.sub, excludedSet, excludedCommentSet);
     } catch (error) {
       rethrowServiceError(error, this.logger, `CommunityService.addComment postId=${postId} userId=${user.sub}`, "Could not add the comment");
     }
@@ -247,6 +284,90 @@ export class CommunityService {
       return {};
     } catch (error) {
       rethrowServiceError(error, this.logger, `CommunityService.buildFeedFilter userId=${userId} tab=${tab}`, "Could not load the feed");
+    }
+  }
+
+  async getPostForModeration(namespace: string, postId: string): Promise<CommunityModerationTarget> {
+    try {
+      this.logger.debug(`Loading post ${postId} for moderation in namespace ${namespace}`);
+      const post = await this.data.findPostById(namespace, postId);
+      if (!post || post.status === PostStatus.REJECTED) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      return {
+        exists: true,
+        targetAuthorId: post.authorId,
+        parentTargetId: null,
+        contentSnapshot: post.content,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.getPostForModeration postId=${postId}`, "Could not inspect the post");
+    }
+  }
+
+  async getCommentForModeration(
+    namespace: string,
+    commentId: string,
+    postId?: string,
+  ): Promise<CommunityModerationTarget> {
+    try {
+      this.logger.debug(`Loading comment ${commentId} for moderation in namespace ${namespace}`);
+      const post = postId
+        ? await this.data.findPostById(namespace, postId)
+        : await this.data.findPostContainingComment(namespace, commentId);
+      if (!post || !Array.isArray(post.comments)) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      const comment = post.comments.find((item) => item.id === commentId);
+      if (!comment) {
+        return { exists: false, targetAuthorId: null, parentTargetId: null, contentSnapshot: null };
+      }
+      return {
+        exists: true,
+        targetAuthorId: comment.authorId,
+        parentTargetId: post.id,
+        contentSnapshot: comment.content,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.getCommentForModeration commentId=${commentId}`, "Could not inspect the comment");
+    }
+  }
+
+  async removePostForModeration(namespace: string, postId: string, actorId: string): Promise<boolean> {
+    try {
+      this.logger.debug(`Moderator ${actorId} removing post ${postId} in namespace ${namespace}`);
+      const post = await this.data.findPostById(namespace, postId);
+      if (!post) return false;
+      await this.data.softDelete(namespace, postId, actorId);
+      return true;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.removePostForModeration postId=${postId}`, "Could not remove the post");
+    }
+  }
+
+  async removeCommentForModeration(
+    namespace: string,
+    commentId: string,
+    actorId: string,
+    postId?: string,
+  ): Promise<boolean> {
+    try {
+      this.logger.debug(`Moderator ${actorId} removing comment ${commentId} in namespace ${namespace}`);
+      const post = postId
+        ? await this.data.findPostById(namespace, postId)
+        : await this.data.findPostContainingComment(namespace, commentId);
+      if (!post || !Array.isArray(post.comments)) return false;
+
+      const filtered = post.comments.filter((item) => item.id !== commentId);
+      if (filtered.length === post.comments.length) return false;
+
+      post.comments = filtered;
+      post.commentCount = filtered.length;
+      post.updatedBy = actorId;
+      await this.data.savePost(namespace, post);
+      return true;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `CommunityService.removeCommentForModeration commentId=${commentId}`, "Could not remove the comment");
     }
   }
 }

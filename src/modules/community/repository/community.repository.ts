@@ -53,6 +53,18 @@ export class CommunityRepository {
       qb.andWhere("(post.content LIKE :clubTag OR post.authorRole = 'CLUB')", { clubTag: CLUB_CONTENT_TAG_PATTERN });
     }
 
+    if (filter.excludedAuthorIds?.length) {
+      qb.andWhere("post.authorId NOT IN (:...excludedAuthorIds)", {
+        excludedAuthorIds: filter.excludedAuthorIds,
+      });
+    }
+
+    if (filter.excludedPostIds?.length) {
+      qb.andWhere("post.id NOT IN (:...excludedPostIds)", {
+        excludedPostIds: filter.excludedPostIds,
+      });
+    }
+
     return qb
       .orderBy("post.createdAt", "DESC")
       .addOrderBy("post.id", "ASC")
@@ -73,6 +85,18 @@ export class CommunityRepository {
       .andWhere("post.deletedAt IS NULL")
       .orderBy("post.createdAt", "DESC")
       .getMany();
+  }
+
+  async findPostContainingComment(campusId: string, commentId: string): Promise<CommunityPost | null> {
+    return this.manager
+      .getRepository(CommunityPost)
+      .createQueryBuilder("post")
+      .where("post.campusId = :campusId", { campusId })
+      .andWhere("post.deletedAt IS NULL")
+      .andWhere("CAST(post.comments AS CHAR) LIKE :commentIdPattern", {
+        commentIdPattern: `%"${commentId}"%`,
+      })
+      .getOne();
   }
 
   async softDelete(id: string, actorId: string): Promise<void> {
