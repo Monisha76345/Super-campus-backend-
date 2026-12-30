@@ -124,7 +124,7 @@ export class OutpassController {
   }
 
   @Post("gate-scan")
-  @Roles(ROLES.WARDEN, ROLES.SUPER_ADMIN, ROLES.CAMPUS_ADMIN, ROLES.STUDENT)
+  @Roles(ROLES.WARDEN, ROLES.SUPER_ADMIN, ROLES.CAMPUS_ADMIN)
   @ApiOperation({ summary: "Scan student QR code at gate for exit/entry with automated parent SMS alert" })
   @ApiResponse({ status: HttpStatus.CREATED, description: "Gate scan logged", type: GateScanResDto })
   @ApiResponse({

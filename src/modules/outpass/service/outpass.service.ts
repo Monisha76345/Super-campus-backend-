@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { paginated } from "src/core/common/http/paginated";
@@ -167,6 +168,9 @@ export class OutpassService {
       row.reviewedBy = actorId;
       row.reviewedAt = new Date();
       row.rejectionReason = body.status === OutpassStatus.REJECTED ? body.rejectionReason ?? null : null;
+      if (body.status === OutpassStatus.APPROVED && !row.qrToken) {
+        row.qrToken = randomUUID();
+      }
       row.updatedBy = actorId;
 
       const saved = await this.data.save(namespace, row);
@@ -195,8 +199,11 @@ export class OutpassService {
     try {
       this.logger.debug(`User ${actorId} is scanning an outpass at the gate (scanType=${body.scanType ?? "auto"})`);
       const namespace = this.tenantContext.getTenantId();
-      const token = body.qrToken.trim();
-      const row = await this.data.findByQrTokenOrId(namespace, token);
+      const token = body.qrToken?.trim() ?? "";
+      if (!token) {
+        throw new HttpException("QR token is required.", HttpStatus.BAD_REQUEST);
+      }
+      const row = await this.data.findByQrToken(namespace, token);
       if (!row) {
         throw new HttpException("Invalid QR token: No matching outpass found.", HttpStatus.NOT_FOUND);
       }
