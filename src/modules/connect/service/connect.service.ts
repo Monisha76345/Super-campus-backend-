@@ -722,6 +722,22 @@ export class ConnectService {
     }
   }
 
+  async deleteClub(clubId: string, actorId: string): Promise<{ deleted: boolean }> {
+    try {
+      const namespace = this.tenantContext.getTenantId();
+      this.logger.debug(`Admin ${actorId} deleting club ${clubId} in namespace ${namespace}`);
+      const club = await this.data.findClubById(namespace, clubId);
+      if (!club) {
+        throw new HttpException(CONNECT_MESSAGES.CLUB_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      club.status = ClubStatus.INACTIVE;
+      await this.data.saveClub(namespace, club);
+      return { deleted: true };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `ConnectService.deleteClub clubId=${clubId} actorId=${actorId}`, "Could not delete the club");
+    }
+  }
+
   async removeClubForModeration(namespace: string, clubId: string): Promise<boolean> {
     try {
       this.logger.debug(`Moderator deactivating club ${clubId} in namespace ${namespace}`);

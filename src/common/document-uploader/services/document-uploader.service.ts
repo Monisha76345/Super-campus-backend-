@@ -192,7 +192,13 @@ export class DocumentUploaderService {
     }
   }
 
-  async getPreview(key: string | undefined, type?: string, ext?: string, download?: string): Promise<DocumentPreview> {
+  async getPreview(
+    key: string | undefined,
+    type?: string,
+    ext?: string,
+    download?: string,
+    range?: string,
+  ): Promise<DocumentPreview> {
     try {
       this.logger.debug(
         `Loading document preview key=${key ?? "none"} type=${type ?? "none"} ext=${ext ?? "none"} download=${download ?? "none"}`,
@@ -201,32 +207,45 @@ export class DocumentUploaderService {
         throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.KEY_REQUIRED, HttpStatus.BAD_REQUEST);
       }
       const asAttachment = Boolean(download && DOCUMENT_DOWNLOAD_FLAG_VALUES.includes(download.toLowerCase()));
-      return await this.loadPreview(key, type, ext, asAttachment);
+      return await this.loadPreview(key, type, ext, asAttachment, range);
     } catch (error) {
       rethrowServiceError(error, this.logger, `DocumentUploaderService.getPreview key=${key}`, "Could not load the document preview");
     }
   }
 
-  private async loadPreview(key: string, type?: string, ext?: string, asAttachment = false): Promise<DocumentPreview> {
+  private async loadPreview(
+    key: string,
+    type?: string,
+    ext?: string,
+    asAttachment = false,
+    range?: string,
+  ): Promise<DocumentPreview> {
     try {
       this.logger.debug(`Reading stored file for preview key=${key}`);
       const metaData = await this.storage.getMetaData(key);
-      const data = await this.storage.downloadFile(key);
+      const data = await this.storage.downloadFile(key, range);
       let mime = metaData.mimetype || DOCUMENT_GENERIC_MIME_TYPE;
       if (type === VIDEO_PREVIEW_TYPE || ext === VIDEO_FILE_EXTENSION || key.endsWith(VIDEO_FILE_EXTENSION)) {
         mime = VIDEO_MIME_TYPE;
       }
-      const headers = {
+      const headers: Record<string, string> = {
         "Content-Type": mime,
         "Content-Disposition": `${asAttachment ? "attachment" : "inline"}; filename="${metaData.filename || DOCUMENT_DEFAULT_FILENAME}"`,
         "Accept-Ranges": "bytes",
       };
+      if (data.ContentLength != null) {
+        headers["Content-Length"] = String(data.ContentLength);
+      }
+      if (data.ContentRange) {
+        headers["Content-Range"] = String(data.ContentRange);
+      }
+      const statusCode = data.ContentRange ? HttpStatus.PARTIAL_CONTENT : HttpStatus.OK;
       if (data.Body instanceof Readable) {
-        return { headers, body: data.Body };
+        return { statusCode, headers, body: data.Body };
       }
       if (data.Body && typeof (data.Body as Partial<ByteArrayBody>).transformToByteArray === "function") {
         const bytes = await (data.Body as ByteArrayBody).transformToByteArray();
-        return { headers, body: Buffer.from(bytes) };
+        return { statusCode, headers, body: Buffer.from(bytes) };
       }
       throw new HttpException(DOCUMENT_UPLOADER_MESSAGES.DOCUMENT_BODY_EMPTY, HttpStatus.NOT_FOUND);
     } catch (error) {

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
@@ -91,10 +92,11 @@ export class DocumentUploaderController {
     @Query("type") type: string,
     @Query("ext") ext: string,
     @Query("download") download: string,
+    @Headers("range") range: string | undefined,
     @Res() res: Response,
   ) {
-    const preview = await this.documentUploaderService.getPreview(key, type, ext, download);
-    res.set(preview.headers);
+    const preview = await this.documentUploaderService.getPreview(key, type, ext, download, range);
+    res.status(preview.statusCode).set(preview.headers);
     if (preview.body instanceof Readable) {
       preview.body.pipe(res);
       return;

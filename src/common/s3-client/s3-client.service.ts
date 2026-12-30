@@ -116,12 +116,18 @@ export class S3ClientService implements OnModuleInit {
     }
   }
 
-  async downloadFile(key: string): Promise<any> {
+  async downloadFile(key: string, range?: string): Promise<any> {
     try {
-      this.logger.debug(`Downloading file key=${key}`);
+      this.logger.debug(`Downloading file key=${key}${range ? ` range=${range}` : ""}`);
       if (this.isS3Available) {
         try {
-          return await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+          return await this.client.send(
+            new GetObjectCommand({
+              Bucket: this.bucket,
+              Key: key,
+              ...(range ? { Range: range } : {}),
+            }),
+          );
         } catch (err) {
           this.logger.warn(`MinIO download failed for key=${key} (${this.errorMessage(err)}), reading local fallback`);
         }
@@ -129,7 +135,26 @@ export class S3ClientService implements OnModuleInit {
 
       const filePath = localFilePath(this.localFallbackDir, key);
       if (fs.existsSync(filePath)) {
-        return { Body: fs.createReadStream(filePath) };
+        const totalSize = fs.statSync(filePath).size;
+        if (range && totalSize > 0) {
+          const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+          if (match) {
+            const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+            const rawEnd = match[2] ? Number.parseInt(match[2], 10) : totalSize - 1;
+            const end = Math.min(rawEnd, totalSize - 1);
+            if (!Number.isNaN(start) && !Number.isNaN(end) && start >= 0 && start <= end && start < totalSize) {
+              return {
+                Body: fs.createReadStream(filePath, { start, end }),
+                ContentLength: end - start + 1,
+                ContentRange: `bytes ${start}-${end}/${totalSize}`,
+              };
+            }
+          }
+        }
+        return {
+          Body: fs.createReadStream(filePath),
+          ContentLength: totalSize,
+        };
       }
       throw new HttpException("Document not found", HttpStatus.NOT_FOUND);
     } catch (error) {

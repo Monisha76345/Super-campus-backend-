@@ -26,6 +26,7 @@ export type DeletedDocument = {
 };
 
 export type DocumentPreview = {
+  statusCode: number;
   headers: Record<string, string>;
   body: Readable | Buffer;
 };

@@ -1,14 +1,19 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpStatus,
   Param,
   Post,
   Query,
+  UseGuards,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
+import { RolesGuard } from "src/core/auth/guards/roles.guard";
+import { ROLES } from "src/core/common/constants/roles";
 import { CurrentUser, JwtPayload } from "src/core/common/decorators/current-user.decorator";
+import { Roles } from "src/core/common/decorators/roles.decorator";
 import { ApiResponseDto } from "src/core/common/dto/api-response.dto";
 import { PaginationQueryDto } from "src/core/common/dto/pagination-query.req.dto";
 import { CONNECT_API_DOCS } from "../constants/connect.constants";
@@ -104,6 +109,20 @@ export class ConnectController {
   ): Promise<ApiResponseDto<CampusClubResDto>> {
     const updated = await this.connectService.toggleJoinClub(id, user);
     return ApiResponseDto.success(updated, "Club membership updated");
+  }
+
+  @Delete("clubs/:id")
+  @UseGuards(RolesGuard)
+  @Roles(ROLES.CAMPUS_ADMIN, ROLES.SUPER_ADMIN)
+  @ApiOperation({ summary: "Delete (deactivate) a campus club (admin only)" })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: CONNECT_API_DOCS.CLUB_NOT_FOUND })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: CONNECT_API_DOCS.SERVER_ERROR })
+  async deleteClub(
+    @Param("id") id: string,
+    @CurrentUser() user: JwtPayload,
+  ): Promise<ApiResponseDto<{ deleted: boolean }>> {
+    const result = await this.connectService.deleteClub(id, user.sub);
+    return ApiResponseDto.success(result, "Club deleted successfully");
   }
 
   @Get("opportunities")
