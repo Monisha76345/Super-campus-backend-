@@ -30,9 +30,9 @@ export class OutpassRepository {
     });
   }
 
-  findByQrTokenOrId(token: string): Promise<OutpassRequest | null> {
+  findByQrToken(qrToken: string): Promise<OutpassRequest | null> {
     return this.manager.getRepository(OutpassRequest).findOne({
-      where: [{ qrToken: token }, { id: token }],
+      where: { qrToken },
     });
   }
 }

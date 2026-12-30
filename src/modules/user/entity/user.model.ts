@@ -13,6 +13,10 @@ export class UserAccount extends BaseCamelCase {
   @Column({ type: "varchar", length: 255 })
   loginId: string;
 
+  /** Apple Sign-In immutable user identifier (`sub` claim). Nullable until linked on iOS. */
+  @Column({ type: "varchar", length: 255, nullable: true })
+  appleSub: string | null;
+
   @Column({ type: "varchar", length: 255 })
   passwordHash: string;
 

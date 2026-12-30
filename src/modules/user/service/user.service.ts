@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
 import { ConfigService, ConfigType } from "@nestjs/config";
 import tenantConfig from "src/config/tenant.config";
@@ -28,6 +29,7 @@ import {
   ACTIVATION_OTP_PREFIX,
   ALL_TENANTS_ID,
   ALUMNI_OTP_PREFIX,
+  APPLE_LINK_OTP_PREFIX,
   DEFAULT_DISPLAY_NAME,
   DELETION_REASON_DETAIL_MAX_LENGTH,
   FALLBACK_TENANT_ID,
@@ -36,6 +38,7 @@ import {
   MS_PER_DAY,
   PASSWORD_RESET_OTP_PREFIX,
   PRODUCTION_ENV,
+  SOCIAL_PASSWORD_PLACEHOLDER_BYTES,
   THEME_OPTIONS,
   USER_MESSAGES,
 } from "../constants/user.constants";
@@ -52,7 +55,7 @@ import { OtpSentResDto } from "../dto/response/otp-sent.res.dto";
 import { ThemeResDto } from "../dto/response/theme.res.dto";
 import { DeleteAccountReqDto } from "../dto/request/delete-account.req.dto";
 import { DeleteAccountResDto } from "../dto/response/delete-account.res.dto";
-import { collegeEmailDomain, isCollegeEmail } from "../helpers/college-email.helper";
+import { allowedCollegeEmailDomains, collegeEmailDomain, isCollegeEmail } from "../helpers/college-email.helper";
 import { parseDirectoryCsv } from "../helpers/directory-csv.helper";
 import { buildDirectoryExcelTemplate, directoryExcelMimeType, parseDirectoryExcel } from "../helpers/directory-excel.helper";
 import { hasFileExtension, isDirectoryUnchanged } from "../helpers/directory-row.helper";
@@ -63,6 +66,7 @@ import { NotificationService } from "src/modules/notification/service/notificati
 import type { DirectoryCsvRow } from "../types/directory-import.types";
 import type {
   AccountDeletionReason,
+  AppleAuthResult,
   DirectoryTemplateFile,
   FoodCustomerContact,
   ImportRowOutcome,
@@ -71,6 +75,7 @@ import type {
   LoginLookup,
   PasswordResetToken,
   SessionAccount,
+  SocialActivationOptions,
   StudentOutpassInfo,
   TenantNamespacesConfig,
   UserTransaction,
@@ -608,7 +613,7 @@ export class UserService {
       if (isEmail && directory.role === DirectoryRole.ALUMNI) {
         return { kind: "use-usn" };
       }
-      if (isEmail && !isCollegeEmail(loginId, collegeEmailDomain(this.config, tenantId))) {
+      if (isEmail && !isCollegeEmail(loginId, allowedCollegeEmailDomains(this.config, tenantId))) {
         return { kind: "invalid" };
       }
       if (!isEmail && directory.role !== DirectoryRole.ALUMNI) {
@@ -634,6 +639,226 @@ export class UserService {
       return await this.acceptPassword(tenantId, directory, user, password, loginId);
     } catch (error) {
       rethrowServiceError(error, this.logger, "UserService.authenticate", "Could not sign you in");
+    }
+  }
+
+  async authenticateWithGoogle(email: string): Promise<SessionAccount> {
+    try {
+      const loginId = email.trim().toLowerCase();
+      this.logger.debug(`Authenticating campus user via Google loginId=${loginId}`);
+      const located = await this.locate(loginId);
+      if (!located) {
+        throw new HttpException(USER_MESSAGES.DIRECTORY_EMAIL_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      const allowedDomains = allowedCollegeEmailDomains(this.config, located.tenantId);
+      if (!isCollegeEmail(loginId, allowedDomains)) {
+        throw new HttpException(USER_MESSAGES.SOCIAL_EMAIL_DOMAIN_RESTRICTED, HttpStatus.FORBIDDEN);
+      }
+      return await this.completeSocialLogin(located.tenantId, located.directory);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.authenticateWithGoogle", "Could not sign you in with Google");
+    }
+  }
+
+  async authenticateWithApple(
+    tenantId: string,
+    appleSub: string,
+    email: string | null,
+    emailVerified: boolean,
+  ): Promise<AppleAuthResult> {
+    try {
+      this.logger.debug(`Authenticating campus user via Apple on ${tenantId}`);
+      const existingByApple = await this.data.findUserByAppleSub(tenantId, appleSub);
+      if (existingByApple) {
+        if (existingByApple.status === AccountStatus.DISABLED) {
+          throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.UNAUTHORIZED);
+        }
+        const directory = await this.data.findDirectoryById(tenantId, existingByApple.directoryId);
+        if (!directory || directory.status === DirectoryStatus.DISABLED) {
+          throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.UNAUTHORIZED);
+        }
+        existingByApple.lastLoggedIn = new Date();
+        existingByApple.updatedBy = existingByApple.id;
+        await this.data.saveUser(tenantId, existingByApple);
+        await this.redis.del(buildRevokedUserCacheKey(tenantId, existingByApple.id));
+        return { linked: true, account: UserMapper.toSession(tenantId, directory, existingByApple) };
+      }
+
+      if (email && emailVerified) {
+        const cleanEmail = email.trim().toLowerCase();
+        const located = await this.locate(cleanEmail);
+        const resolvedTenant = located?.tenantId ?? tenantId;
+        if (located && isCollegeEmail(cleanEmail, allowedCollegeEmailDomains(this.config, resolvedTenant))) {
+          const account = await this.completeSocialLogin(located.tenantId, located.directory, { appleSub });
+          return { linked: true, account };
+        }
+      }
+
+      const linkToken = await this.otp.saveAppleLink({ tenantId, appleSub });
+      return { linked: false, linkToken };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, `UserService.authenticateWithApple tenantId=${tenantId}`, "Could not sign you in with Apple");
+    }
+  }
+
+  async requestAppleLinkOtp(linkToken: string, collegeEmail: string): Promise<OtpSentResDto> {
+    try {
+      const cleanToken = linkToken.trim();
+      const cleanEmail = collegeEmail.trim().toLowerCase();
+      this.logger.debug(`Apple college link OTP requested email=${cleanEmail}`);
+      const claim = await this.otp.peekAppleLink(cleanToken);
+      if (!claim) {
+        throw new HttpException(USER_MESSAGES.APPLE_LINK_EXPIRED, HttpStatus.UNAUTHORIZED);
+      }
+      const located = await this.locate(cleanEmail);
+      const targetTenant = located?.tenantId ?? claim.tenantId;
+      if (!isCollegeEmail(cleanEmail, allowedCollegeEmailDomains(this.config, targetTenant))) {
+        throw new HttpException(USER_MESSAGES.SOCIAL_EMAIL_DOMAIN_RESTRICTED, HttpStatus.FORBIDDEN);
+      }
+      if (!located) {
+        throw new HttpException(USER_MESSAGES.DIRECTORY_EMAIL_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      const { directory } = located;
+      if (directory.status === DirectoryStatus.DISABLED) {
+        throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.UNAUTHORIZED);
+      }
+      if (directory.role === DirectoryRole.ALUMNI && directory.status !== DirectoryStatus.ACTIVE) {
+        throw new HttpException(USER_MESSAGES.ALUMNI_NOT_APPROVED, HttpStatus.FORBIDDEN);
+      }
+      const appleOwner = await this.data.findUserByAppleSub(located.tenantId, claim.appleSub);
+      if (appleOwner && appleOwner.directoryId !== directory.id) {
+        throw new HttpException(USER_MESSAGES.APPLE_ALREADY_LINKED, HttpStatus.CONFLICT);
+      }
+      const existingUser = await this.data.findUserByDirectoryId(located.tenantId, directory.id);
+      if (existingUser) {
+        if (existingUser.status === AccountStatus.DISABLED) {
+          throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.UNAUTHORIZED);
+        }
+        if (existingUser.appleSub && existingUser.appleSub !== claim.appleSub) {
+          throw new HttpException(USER_MESSAGES.COLLEGE_ACCOUNT_ALREADY_HAS_APPLE, HttpStatus.CONFLICT);
+        }
+      }
+      const code = await this.otp.issue(`${APPLE_LINK_OTP_PREFIX}:${cleanToken}:${cleanEmail}`);
+      const debugOtp = await this.deliver(directory.collegeEmail, code);
+      return { destination: directory.collegeEmail, debugOtp };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.requestAppleLinkOtp", "Could not send the verification code");
+    }
+  }
+
+  async completeAppleLink(linkToken: string, collegeEmail: string, otp: string): Promise<SessionAccount> {
+    try {
+      const cleanToken = linkToken.trim();
+      const cleanEmail = collegeEmail.trim().toLowerCase();
+      this.logger.debug(`Completing Apple college link email=${cleanEmail}`);
+      const claim = await this.otp.peekAppleLink(cleanToken);
+      if (!claim) {
+        throw new HttpException(USER_MESSAGES.APPLE_LINK_EXPIRED, HttpStatus.UNAUTHORIZED);
+      }
+      const located = await this.locate(cleanEmail);
+      const targetTenant = located?.tenantId ?? claim.tenantId;
+      if (!isCollegeEmail(cleanEmail, allowedCollegeEmailDomains(this.config, targetTenant))) {
+        throw new HttpException(USER_MESSAGES.SOCIAL_EMAIL_DOMAIN_RESTRICTED, HttpStatus.FORBIDDEN);
+      }
+      const valid = await this.otp.check(`${APPLE_LINK_OTP_PREFIX}:${cleanToken}:${cleanEmail}`, otp.trim());
+      if (!valid) {
+        throw new HttpException(USER_MESSAGES.INVALID_CODE, HttpStatus.UNAUTHORIZED);
+      }
+      if (!located) {
+        throw new HttpException(USER_MESSAGES.DIRECTORY_EMAIL_NOT_FOUND, HttpStatus.NOT_FOUND);
+      }
+      const account = await this.completeSocialLogin(located.tenantId, located.directory, { appleSub: claim.appleSub });
+      await this.otp.takeAppleLink(cleanToken);
+      return account;
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "UserService.completeAppleLink", "Could not link your Apple account");
+    }
+  }
+
+  private async completeSocialLogin(
+    tenantId: string,
+    directory: CampusDirectory,
+    options?: SocialActivationOptions,
+  ): Promise<SessionAccount> {
+    try {
+      this.logger.debug(`Completing social login directoryId=${directory.id} tenantId=${tenantId}`);
+      if (directory.status === DirectoryStatus.DISABLED) {
+        throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.UNAUTHORIZED);
+      }
+      if (directory.role === DirectoryRole.ALUMNI && directory.status !== DirectoryStatus.ACTIVE) {
+        throw new HttpException(USER_MESSAGES.ALUMNI_NOT_APPROVED, HttpStatus.FORBIDDEN);
+      }
+
+      const account = await this.data.transaction(tenantId, async (tx) => {
+        const current = await tx.findDirectoryById(directory.id);
+        if (!current || current.status === DirectoryStatus.DISABLED) {
+          throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.UNAUTHORIZED);
+        }
+        if (current.role === DirectoryRole.ALUMNI && current.status !== DirectoryStatus.ACTIVE) {
+          throw new HttpException(USER_MESSAGES.ALUMNI_NOT_APPROVED, HttpStatus.FORBIDDEN);
+        }
+
+        const existingUser = await tx.findUserByDirectoryId(current.id);
+        const appleSub = options?.appleSub ?? null;
+        if (appleSub) {
+          const appleOwner = await tx.findUserByAppleSub(appleSub);
+          if (appleOwner && (!existingUser || appleOwner.id !== existingUser.id)) {
+            throw new HttpException(USER_MESSAGES.APPLE_ALREADY_LINKED, HttpStatus.CONFLICT);
+          }
+          if (existingUser?.appleSub && existingUser.appleSub !== appleSub) {
+            throw new HttpException(USER_MESSAGES.COLLEGE_ACCOUNT_ALREADY_HAS_APPLE, HttpStatus.CONFLICT);
+          }
+        }
+
+        if (existingUser) {
+          if (existingUser.status === AccountStatus.DISABLED) {
+            throw new HttpException(USER_MESSAGES.ACCOUNT_DISABLED, HttpStatus.UNAUTHORIZED);
+          }
+          if (appleSub) {
+            existingUser.appleSub = appleSub;
+          }
+          existingUser.lastLoggedIn = new Date();
+          existingUser.updatedBy = existingUser.id;
+          await tx.saveUser(existingUser);
+
+          if (current.status === DirectoryStatus.PENDING || current.userId !== existingUser.id) {
+            current.userId = existingUser.id;
+            if (current.status === DirectoryStatus.PENDING) {
+              current.status = DirectoryStatus.ACTIVE;
+            }
+            current.updatedBy = existingUser.id;
+            await tx.saveDirectory(current);
+          }
+          return UserMapper.toSession(tenantId, current, existingUser);
+        }
+
+        const user = UserMapper.toNewUserAccount(current.id);
+        user.loginId = current.role === DirectoryRole.ALUMNI ? current.usn : current.collegeEmail;
+        user.passwordHash = await hashPassword(randomBytes(SOCIAL_PASSWORD_PLACEHOLDER_BYTES).toString("hex"));
+        user.status = AccountStatus.ACTIVE;
+        user.changePasswordRequired = false;
+        user.lastLoggedIn = new Date();
+        user.appleSub = appleSub;
+        await tx.saveUser(user);
+
+        current.userId = user.id;
+        current.status = DirectoryStatus.ACTIVE;
+        current.updatedBy = user.id;
+        await tx.saveDirectory(current);
+        return UserMapper.toSession(tenantId, current, user);
+      });
+
+      const globalLoginId = directory.role === DirectoryRole.ALUMNI ? directory.usn : directory.collegeEmail;
+      await this.upsertGlobalLogin(tenantId, directory.id, globalLoginId);
+      await this.redis.del(buildRevokedUserCacheKey(tenantId, account.id));
+      return account;
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `UserService.completeSocialLogin tenantId=${tenantId} directoryId=${directory.id}`,
+        "Could not sign you in",
+      );
     }
   }
 

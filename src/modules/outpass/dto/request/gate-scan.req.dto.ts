@@ -4,7 +4,7 @@ import { GateScanType } from "../../entity/enums/gate-scan-type.enum";
 
 export class GateScanReqDto {
   @ApiProperty({
-    description: "QR code token or outpass ID presented by the student",
+    description: "QR code token presented by the student (only a valid QR token is accepted)",
     example: "outpass-token-verified-8891",
   })
   @IsString({ message: "qrToken must be text" })

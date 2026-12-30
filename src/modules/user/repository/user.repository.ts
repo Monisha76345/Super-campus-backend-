@@ -146,6 +146,10 @@ export class UserRepository {
     return this.manager.getRepository(UserAccount).findOne({ where: { loginId } });
   }
 
+  findUserByAppleSub(appleSub: string): Promise<UserAccount | null> {
+    return this.manager.getRepository(UserAccount).findOne({ where: { appleSub } });
+  }
+
   saveBatch(row: ImportBatch): Promise<ImportBatch> {
     return this.manager.getRepository(ImportBatch).save(row);
   }

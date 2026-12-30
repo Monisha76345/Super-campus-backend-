@@ -44,6 +44,14 @@ export interface PasswordResetToken {
   resetToken: string;
 }
 
+export type AppleAuthResult =
+  | { linked: true; account: SessionAccount }
+  | { linked: false; linkToken: string };
+
+export interface SocialActivationOptions {
+  appleSub?: string | null;
+}
+
 export interface StudentOutpassInfo {
   fullName: string;
   usn: string | null;
@@ -111,6 +119,7 @@ export interface UserTransaction {
   saveDirectory(row: CampusDirectory): Promise<CampusDirectory>;
   findUserById(id: string): Promise<UserAccount | null>;
   findUserByDirectoryId(directoryId: string): Promise<UserAccount | null>;
+  findUserByAppleSub(appleSub: string): Promise<UserAccount | null>;
   saveUser(row: UserAccount): Promise<UserAccount>;
   softDeleteUserAccount(user: UserAccount): Promise<void>;
   findProfileByUserId(userId: string): Promise<UserProfile | null>;

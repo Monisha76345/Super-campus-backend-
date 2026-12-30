@@ -15,3 +15,5 @@ export const OTP_KEY_PREFIX = "otp:";
 export const ACTIVATION_KEY_PREFIX = "activate:";
 
 export const PASSWORD_RESET_KEY_PREFIX = "reset:";
+
+export const APPLE_LINK_KEY_PREFIX = "applelink:";

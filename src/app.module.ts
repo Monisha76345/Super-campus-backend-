@@ -7,6 +7,7 @@ import appConfig from "./config/app.config";
 import changepayConfig from "./config/changepay.config";
 import databaseConfig from "./config/database.config";
 import jwtConfig from "./config/jwt.config";
+import oauthConfig from "./config/oauth.config";
 import storageConfig from "./config/storage.config";
 import { AuditContextInterceptor } from "./core/audit/audit-context.interceptor";
 import { AuthModule } from "./core/auth/auth.module";
@@ -38,7 +39,7 @@ import { NotificationModule } from "./modules/notification/notification.module";
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: [".env.local", ".env"],
-      load: [appConfig, databaseConfig, jwtConfig, storageConfig, changepayConfig],
+      load: [appConfig, databaseConfig, jwtConfig, oauthConfig, storageConfig, changepayConfig],
     }),
     ScheduleModule.forRoot(),
     TenantModule,

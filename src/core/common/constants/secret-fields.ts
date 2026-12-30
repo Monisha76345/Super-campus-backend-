@@ -12,5 +12,9 @@ export const SECRET_FIELD_NAMES: ReadonlySet<string> = new Set([
   "secret",
   "otp",
   "apikey",
+  "idtoken",
+  "identitytoken",
+  "linktoken",
+  "authorizationcode",
 ]);
 []

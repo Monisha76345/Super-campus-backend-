@@ -1,6 +1,11 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
+import { AppleLoginReqDto } from "./dto/apple-login.req.dto";
+import { AppleLoginResDto } from "./dto/apple-login.res.dto";
+import { AppleLinkRequestOtpReqDto } from "./dto/apple-link-request-otp.req.dto";
+import { AppleLinkVerifyReqDto } from "./dto/apple-link-verify.req.dto";
+import { GoogleLoginReqDto } from "./dto/google-login.req.dto";
 import { LoginReqDto } from "./dto/login.req.dto";
 import { LoginResDto } from "./dto/login.res.dto";
 import { ActivationTokenResDto } from "src/modules/user/dto/response/activation-token.res.dto";
@@ -12,6 +17,7 @@ import { UserService } from "src/modules/user/service/user.service";
 import { rethrowServiceError } from "src/core/common/http/service-error";
 import { redactSecrets } from "src/core/common/http/redact-secrets";
 import { TenantContextService } from "../tenant/tenant-context.service";
+import { verifyAppleIdentityToken, verifyGoogleIdToken } from "./helpers/oauth-token.helper";
 import {
   AUTH_CONFIG_KEYS,
   AUTH_MESSAGES,
@@ -22,7 +28,7 @@ import {
   LOCAL_SUPERADMIN_ROLE,
   PRODUCTION_NODE_ENV,
 } from "./constants/auth.constants";
-import { LocalRole } from "./types/auth.types";
+import { LocalRole, OAuthProviderConfig } from "./types/auth.types";
 
 @Injectable()
 export class AuthService {
@@ -165,6 +171,70 @@ export class AuthService {
       await this.users.changePassword(userId, password);
     } catch (error) {
       rethrowServiceError(error, this.logger, `AuthService.changePassword userId=${userId}`, "Could not change your password");
+    }
+  }
+
+  async loginWithGoogle(body: GoogleLoginReqDto): Promise<LoginResDto> {
+    try {
+      this.logger.debug(
+        `Google login attempt tenantId=${body.tenantId ?? "default"} body=${JSON.stringify(redactSecrets(body))}`,
+      );
+      const oauth = this.config.get<OAuthProviderConfig>(AUTH_CONFIG_KEYS.OAUTH);
+      const identity = await verifyGoogleIdToken(body.idToken, oauth?.google, this.logger);
+      const account = await this.users.authenticateWithGoogle(identity.email);
+      return this.issue(account);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "AuthService.loginWithGoogle", "Could not sign you in with Google");
+    }
+  }
+
+  async loginWithApple(body: AppleLoginReqDto): Promise<AppleLoginResDto> {
+    try {
+      this.logger.debug(
+        `Apple login attempt tenantId=${body.tenantId ?? "default"} body=${JSON.stringify(redactSecrets(body))}`,
+      );
+      const oauth = this.config.get<OAuthProviderConfig>(AUTH_CONFIG_KEYS.OAUTH);
+      const identity = await verifyAppleIdentityToken(body.identityToken, oauth?.apple, this.logger);
+      const tenantId = this.campusId(body.tenantId);
+      const result = await this.users.authenticateWithApple(
+        tenantId,
+        identity.sub,
+        identity.email ?? body.email ?? null,
+        Boolean(identity.email && identity.emailVerified),
+      );
+      if (result.linked) {
+        return {
+          linked: true,
+          session: this.issue(result.account),
+          linkToken: null,
+        };
+      }
+      return {
+        linked: false,
+        session: null,
+        linkToken: result.linkToken,
+      };
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "AuthService.loginWithApple", "Could not sign you in with Apple");
+    }
+  }
+
+  async requestAppleLinkOtp(body: AppleLinkRequestOtpReqDto): Promise<OtpSentResDto> {
+    try {
+      this.logger.debug(`Apple college email link OTP requested body=${JSON.stringify(redactSecrets(body))}`);
+      return await this.users.requestAppleLinkOtp(body.linkToken, body.collegeEmail);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "AuthService.requestAppleLinkOtp", "Could not send the verification code");
+    }
+  }
+
+  async verifyAppleLink(body: AppleLinkVerifyReqDto): Promise<LoginResDto> {
+    try {
+      this.logger.debug(`Completing Apple college email link body=${JSON.stringify(redactSecrets(body))}`);
+      const account = await this.users.completeAppleLink(body.linkToken, body.collegeEmail, body.otp);
+      return this.issue(account);
+    } catch (error) {
+      rethrowServiceError(error, this.logger, "AuthService.verifyAppleLink", "Could not link your Apple account");
     }
   }
 

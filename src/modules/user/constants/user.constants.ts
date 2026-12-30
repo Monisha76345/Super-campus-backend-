@@ -2,6 +2,7 @@ export const GLOBAL_NAMESPACE = "global";
 export const ALL_TENANTS_ID = "all";
 export const FALLBACK_TENANT_ID = "nmit";
 export const FALLBACK_TENANT_EMAIL_DOMAIN = "nmit.ac.in";
+export const FALLBACK_TENANT_EMAIL_DOMAINS: readonly string[] = ["nmit.ac.in", "nitte.edu.in"];
 export const PRODUCTION_ENV = "production";
 
 export const ACCOUNT_DELETION_GRACE_DAYS = 30;
@@ -27,6 +28,8 @@ export const DIRECTORY_LOGIN_LOOKUP_ROWS = 2;
 export const ACTIVATION_OTP_PREFIX = "activate";
 export const PASSWORD_RESET_OTP_PREFIX = "forgot";
 export const ALUMNI_OTP_PREFIX = "alumni";
+export const APPLE_LINK_OTP_PREFIX = "applelink-otp";
+export const SOCIAL_PASSWORD_PLACEHOLDER_BYTES = 32;
 
 export const MOBILE_MIN_DIGITS = 10;
 export const MOBILE_MAX_DIGITS = 15;
@@ -87,4 +90,10 @@ export const USER_MESSAGES = {
   INVALID_MOBILE: "Enter a valid mobile number",
   PROFILE_ITEM_NOT_FOUND: "That item is not on your profile",
   IMPORT_ROW_FAILED: "This row could not be saved",
+  DIRECTORY_EMAIL_NOT_FOUND: "This college email is not registered on the campus list",
+  ALUMNI_NOT_APPROVED: "Alumni accounts must complete USN verification first",
+  APPLE_LINK_EXPIRED: "Your Apple sign-in link session expired. Please tap Apple Sign-In again",
+  APPLE_ALREADY_LINKED: "This Apple ID is already linked to another campus account",
+  COLLEGE_ACCOUNT_ALREADY_HAS_APPLE: "This campus account is already linked to a different Apple ID",
+  SOCIAL_EMAIL_DOMAIN_RESTRICTED: "Only @nmit.ac.in and @nitte.edu.in college emails are allowed",
 } as const;

@@ -62,12 +62,12 @@ export class OutpassDataService {
     }
   }
 
-  async findByQrTokenOrId(namespace: string, token: string): Promise<OutpassRequest | null> {
+  async findByQrToken(namespace: string, qrToken: string): Promise<OutpassRequest | null> {
     try {
       this.logger.debug(`Finding outpass by scanned QR code on ${namespace}`);
-      return await (await this.repo(namespace)).findByQrTokenOrId(token);
+      return await (await this.repo(namespace)).findByQrToken(qrToken);
     } catch (error) {
-      rethrowServiceError(error, this.logger, `OutpassDataService.findByQrTokenOrId namespace=${namespace}`, "Could not load the scanned outpass");
+      rethrowServiceError(error, this.logger, `OutpassDataService.findByQrToken namespace=${namespace}`, "Could not load the scanned outpass");
     }
   }
 }

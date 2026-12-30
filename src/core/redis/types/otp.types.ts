@@ -16,3 +16,8 @@ export type PasswordResetClaim = {
   directoryId: string;
   email: string;
 };
+
+export type AppleLinkClaim = {
+  tenantId: string;
+  appleSub: string;
+};
