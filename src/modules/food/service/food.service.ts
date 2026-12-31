@@ -352,16 +352,21 @@ export class FoodService {
     }
   }
 
-  async createOrder(userId: string, body: CreateFoodOrderReqDto): Promise<FoodOrderResDto> {
+  async createOrder(
+    userId: string,
+    body: CreateFoodOrderReqDto,
+    options?: { allowCod?: boolean },
+  ): Promise<FoodOrderResDto> {
     try {
       this.logger.debug(`User ${userId} is placing an order body=${JSON.stringify(redactSecrets(body))}`);
       if (body.delivery_type === FoodDeliveryType.DA_DELIVERY && !body.delivery_address_id) {
         throw new HttpException(FOOD_MESSAGES.DELIVERY_ADDRESS_REQUIRED, HttpStatus.BAD_REQUEST);
       }
-      // ConsumerApp checkout uses Razorpay gateway only (ChangePay COD claim is not offered).
-      if (body.payment_type && body.payment_type !== FoodPaymentType.RAZORPAY) {
+      // ConsumerApp food checkout uses Razorpay only; Campus Store may also use COD.
+      if (!options?.allowCod && body.payment_type && body.payment_type !== FoodPaymentType.RAZORPAY) {
         throw new HttpException(FOOD_MESSAGES.RAZORPAY_ONLY, HttpStatus.BAD_REQUEST);
       }
+      const paymentType = body.payment_type || FoodPaymentType.RAZORPAY;
       const vendorJwt = await this.vendorJwt(userId);
       const payload = await this.changepay.request({
         method: "POST",
@@ -373,7 +378,7 @@ export class FoodService {
           checkout_id: body.checkout_id,
           order_type: CHANGEPAY_ORDER_TYPE_PRODUCT,
           delivery_type: body.delivery_type,
-          payment_type: FoodPaymentType.RAZORPAY,
+          payment_type: paymentType,
           order_items: body.order_items,
           delivery_address_id: body.delivery_address_id,
           customer_note: body.customer_note,
@@ -467,10 +472,12 @@ export class FoodService {
   async renderRazorpayCheckoutHtml(ticket: string): Promise<string> {
     try {
       this.logger.debug("Rendering a hosted Razorpay checkout page");
-      const cached = await this.redis.get<RazorpayCheckoutTicket>(`${RAZORPAY_CHECKOUT_CACHE_KEY_PREFIX}${ticket}`);
+      const cacheKey = `${RAZORPAY_CHECKOUT_CACHE_KEY_PREFIX}${ticket}`;
+      const cached = await this.redis.get<RazorpayCheckoutTicket>(cacheKey);
       if (!cached?.params) {
         throw new HttpException(FOOD_MESSAGES.CHECKOUT_SESSION_INVALID, HttpStatus.NOT_FOUND);
       }
+      await this.redis.del(cacheKey);
       return buildRazorpayCheckoutHtml(cached);
     } catch (error) {
       rethrowServiceError(error, this.logger, "FoodService.renderRazorpayCheckoutHtml", "Could not open the payment page");

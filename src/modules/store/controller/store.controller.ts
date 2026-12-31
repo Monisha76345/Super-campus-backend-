@@ -24,6 +24,7 @@ import { FoodOrderPageResDto } from "src/modules/food/dto/response/food-order-pa
 import { FoodOrderResDto } from "src/modules/food/dto/response/food-order.res.dto";
 import { FoodProductPageResDto } from "src/modules/food/dto/response/food-product-page.res.dto";
 import { FoodProductResDto } from "src/modules/food/dto/response/food-product.res.dto";
+import { FoodRazorpayCheckoutSessionResDto } from "src/modules/food/dto/response/food-razorpay-checkout-session.res.dto";
 import { FoodRazorpayParamsResDto } from "src/modules/food/dto/response/food-razorpay-params.res.dto";
 import { FoodStatusResDto } from "src/modules/food/dto/response/food-status.res.dto";
 import {
@@ -278,6 +279,21 @@ export class StoreController {
   async getRazorpay(@CurrentUser() user: JwtPayload, @Param("orderId") orderId: string) {
     const data = await this.storeService.getRazorpayParams(user.sub, orderId);
     return ApiResponseDto.success(data, "Razorpay params retrieved");
+  }
+
+  @Post("orders/:orderId/razorpay/session")
+  @ApiOperation({
+    summary: "Create a short-lived Razorpay Checkout session URL for the mobile WebBrowser flow",
+  })
+  @ApiResponse({ status: HttpStatus.CREATED, description: "Razorpay checkout session created", type: FoodRazorpayCheckoutSessionResDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: STORE_API_ERROR_DESCRIPTIONS.BAD_REQUEST })
+  @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: API_ERROR_DESCRIPTIONS.UNAUTHENTICATED })
+  @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: STORE_API_ERROR_DESCRIPTIONS.PROVIDER_FAILED })
+  @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: STORE_API_ERROR_DESCRIPTIONS.NOT_CONFIGURED })
+  @ApiResponse({ status: HttpStatus.INTERNAL_SERVER_ERROR, description: API_ERROR_DESCRIPTIONS.SERVER_ERROR })
+  async createRazorpaySession(@CurrentUser() user: JwtPayload, @Param("orderId") orderId: string) {
+    const data = await this.storeService.createRazorpayCheckoutSession(user.sub, orderId);
+    return ApiResponseDto.success(data, "Razorpay checkout session created");
   }
 
   @Post("orders/:orderId/payment")

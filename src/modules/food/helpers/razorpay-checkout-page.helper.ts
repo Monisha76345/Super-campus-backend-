@@ -81,6 +81,15 @@ export function buildRazorpayCheckoutHtml(checkout: RazorpayCheckoutTicket): str
       function openCheckout() {
         try {
           var rzp = new Razorpay(options);
+          rzp.on("payment.failed", function (response) {
+            var reason = (response && response.error && (response.error.description || response.error.reason)) || "Payment failed";
+            var q = new URLSearchParams({
+              status: "failed",
+              error: String(reason),
+              cp_order_id: ${escapeJson(checkout.orderId)}
+            });
+            window.location.href = "supercampus://food-payment?" + q.toString();
+          });
           rzp.open();
         } catch (err) {
           document.body.innerHTML = "<div class='card'><h1>Checkout error</h1><p>" + String(err) + "</p></div>";

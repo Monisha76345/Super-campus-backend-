@@ -8,6 +8,7 @@ import { FoodCartResDto } from "src/modules/food/dto/response/food-cart.res.dto"
 import { FoodOrderResDto } from "src/modules/food/dto/response/food-order.res.dto";
 import { FoodProductPageResDto } from "src/modules/food/dto/response/food-product-page.res.dto";
 import { FoodProductResDto } from "src/modules/food/dto/response/food-product.res.dto";
+import { FoodRazorpayCheckoutSessionResDto } from "src/modules/food/dto/response/food-razorpay-checkout-session.res.dto";
 import { FoodRazorpayParamsResDto } from "src/modules/food/dto/response/food-razorpay-params.res.dto";
 import { FoodStatusResDto } from "src/modules/food/dto/response/food-status.res.dto";
 import { FoodService } from "src/modules/food/service/food.service";
@@ -157,7 +158,7 @@ export class StoreService {
   async createOrder(userId: string, body: CreateFoodOrderReqDto): Promise<FoodOrderResDto> {
     try {
       this.logger.debug(`User ${userId} is placing a store order body=${JSON.stringify(redactSecrets(body))}`);
-      return await this.food.createOrder(userId, body);
+      return await this.food.createOrder(userId, body, { allowCod: true });
     } catch (error) {
       rethrowServiceError(error, this.logger, `StoreService.createOrder businessId=${body.business_id} userId=${userId}`, "Could not place your order");
     }
@@ -191,6 +192,20 @@ export class StoreService {
         this.logger,
         `StoreService.getRazorpayParams orderId=${orderId} userId=${userId}`,
         "Could not load the payment details",
+      );
+    }
+  }
+
+  async createRazorpayCheckoutSession(userId: string, orderId: string): Promise<FoodRazorpayCheckoutSessionResDto> {
+    try {
+      this.logger.debug(`User ${userId} is creating a Razorpay checkout session for store order ${orderId}`);
+      return await this.food.createRazorpayCheckoutSession(userId, orderId);
+    } catch (error) {
+      rethrowServiceError(
+        error,
+        this.logger,
+        `StoreService.createRazorpayCheckoutSession orderId=${orderId} userId=${userId}`,
+        "Could not start the payment checkout",
       );
     }
   }
